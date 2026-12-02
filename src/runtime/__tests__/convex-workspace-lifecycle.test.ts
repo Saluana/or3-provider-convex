@@ -107,6 +107,7 @@ function makeFixture(options: {
             [Symbol.asyncIterator]: async function* () { yield* builder.materialize(); },
             first: async () => builder.materialize()[0] ?? null,
             collect: async () => builder.materialize(),
+            async *[Symbol.asyncIterator]() { yield* builder.materialize(); },
             take: async (limit: number) => builder.materialize().slice(0, limit),
             materialize: () => {
                 const rows = (tables[table] ?? []).filter((row) => predicates.every((predicate) => predicate(row)));
@@ -226,6 +227,21 @@ describe('Convex workspace lifecycle authorization', () => {
         await expect(check('ws-deleted')).resolves.toBeNull();
         ctx.auth.getUserIdentity = async () => ({ issuer: 'https://clerk.example.test', subject: 'subject-1' });
         await expect(check('ws-deleted')).rejects.toThrow('Forbidden');
+    });
+
+    it.each(['resolveSession', 'ensure'] as const)('%s keeps active session reads independent of workspace count', async operation => {
+        const fixture = makeFixture({ includeActiveWorkspace: true, activeWorkspaceId: 'ws-active' });
+        for (let i = 0; i < 1000; i++) {
+            fixture.tables.workspaces.push({ _id: `ws-${i}`, name: 'Other', created_at: i + 4 });
+            fixture.tables.workspace_members.push({ _id: `m-${i}`, workspace_id: `ws-${i}`,
+                user_id: 'user-1', role: 'owner', created_at: i + 4 });
+        }
+        const reads = vi.spyOn(fixture.ctx.db, 'get');
+        await expect(handler(workspaceFunctions[operation])(fixture.ctx, {
+            provider: 'clerk', provider_user_id: 'subject-1',
+        })).resolves.toMatchObject({ id: 'ws-active', role: 'editor' });
+        // Loading unrelated workspace documents can exhaust a Convex transaction.
+        expect(reads.mock.calls.filter(([id]) => typeof id === 'string' && id.startsWith('ws-'))).toHaveLength(1);
     });
 
     it('never resolves or selects a deleted workspace, and falls back to an active member', async () => {

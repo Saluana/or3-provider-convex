@@ -123,6 +123,8 @@ local backend binary after the packaged lifecycle checks.
 
 Convex sync, storage, and backend provider for OR3 Chat. Provides real-time sync, cloud file storage, rate limiting, background jobs, and workspace management via Convex.
 
+Session startup reads the saved active workspace and its membership directly. A stale selection falls back to the first live membership in index order. Background workers claim the first eligible streaming job in the existing queue order.
+
 Requires **Node.js 24.22.1 or newer on the 24.x line**, matching OR3 Chat. Development and CI pin **24.22.1** in `.node-version`.
 
 As of **0.0.23**, chat and document sync preserves the optional `title_source` field, including
