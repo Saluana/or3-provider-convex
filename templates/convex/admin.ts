@@ -5,25 +5,17 @@
  * Provides admin-only queries and mutations for managing users, workspaces,
  * and admin grants in OR3 Cloud.
  *
- * Behavior:
- * - All exported endpoints require admin authorization via `requireAdmin`
- * - Admin actions are written to the `audit_log` table
- * - Supports a super admin bridge for deployment bootstrap
- *
- * Constraints:
- * - Admin identity is derived from Convex auth claims and a special issuer
- * - These functions are intended to be called from trusted SSR endpoints
- *   guarded by `can()`; do not expose directly to untrusted clients
- *
- * Non-Goals:
- * - Tenant-level policy enforcement beyond admin membership
- * - User self-service endpoints
+ * The host authorizes dashboard requests before invoking internal functions
+ * with the deployment key. A subject-bound owner can manage its workspace;
+ * deployment operations require the host super-admin identity. Signed Clerk
+ * enrollment is the only public endpoint.
  */
 
-import { mutation, query, type MutationCtx, type QueryCtx } from './_generated/server';
+import { internalMutation, internalQuery, mutation, type MutationCtx, type QueryCtx } from './_generated/server';
 import { v } from 'convex/values';
 import type { Id } from './_generated/dataModel';
 import { ADMIN_IDENTITY_ISSUER } from '../shared/cloud/admin-identity';
+import { inferProviderFromIssuer, isTrustedServerIdentity, requireWorkspaceRole } from './authz';
 import { readHostSettingValue, writeHostSettingValue } from './hostSettings';
 
 // ============================================================
@@ -42,80 +34,23 @@ type AdminActor = {
     userId?: Id<'users'>;
 };
 
-function inferProviderFromIssuer(issuer: string | undefined): string {
-    if (!issuer) return 'clerk';
-    if (issuer.includes('clerk')) return 'clerk';
-    const marker = '/auth/';
-    const markerIndex = issuer.lastIndexOf(marker);
-    if (markerIndex === -1) return 'clerk';
-    const provider = issuer.slice(markerIndex + marker.length).trim();
-    return provider || 'clerk';
-}
+const OWNER_ROLE = new Set<'owner'>(['owner']);
 
-// ============================================================
-// HELPERS
-// ============================================================
-
-/**
- * Internal helper.
- *
- * Purpose:
- * Resolves the caller's auth account mapping from Convex identity.
- */
-async function getAuthAccount(
-    ctx: MutationCtx | QueryCtx,
-    identity: { subject: string; issuer?: string }
-): Promise<{ userId: Id<'users'> }> {
-    const provider = inferProviderFromIssuer(identity.issuer);
-    const authAccount = await ctx.db
-        .query('auth_accounts')
-        .withIndex('by_provider', (q) =>
-            q.eq('provider', provider).eq('provider_user_id', identity.subject)
-        )
-        .first();
-
-    if (!authAccount) {
-        throw new Error('Unauthorized: User not found');
-    }
-
-    return { userId: authAccount.user_id };
-}
-
-/**
- * Internal helper.
- *
- * Purpose:
- * Ensures the caller is an admin. Supports a special issuer for super admins.
- */
-async function requireAdmin(ctx: MutationCtx | QueryCtx): Promise<AdminActor> {
+async function requireAdmin(ctx: MutationCtx | QueryCtx, workspaceId?: Id<'workspaces'>): Promise<AdminActor> {
     const identity = await ctx.auth.getUserIdentity();
-    if (!identity) {
-        throw new Error('Not authenticated');
-    }
-
+    if (!identity) throw new Error('Not authenticated');
     if (identity.issuer === ADMIN_IDENTITY_ISSUER) {
-        return {
-            actorId: 'admin-key',
-            actorType: 'super_admin',
-        };
+        return { actorId: identity.subject, actorType: 'super_admin' };
     }
+    if (!workspaceId || !isTrustedServerIdentity(identity)) throw new Error('Forbidden');
 
-    const { userId } = await getAuthAccount(ctx, identity);
-
-    const adminGrant = await ctx.db
-        .query('admin_users')
-        .withIndex('by_user', (q) => q.eq('user_id', userId))
-        .first();
-
-    if (!adminGrant) {
-        throw new Error('Forbidden: Admin access required');
-    }
-
-    return {
-        actorId: userId,
-        actorType: 'workspace_admin',
-        userId,
-    };
+    // Recheck the current membership and grant together with the protected
+    // operation, including when the host previously resolved this session.
+    const { userId } = await requireWorkspaceRole(ctx, workspaceId, OWNER_ROLE);
+    const grant = userId && await ctx.db.query('admin_users')
+        .withIndex('by_user', (q) => q.eq('user_id', userId)).first();
+    if (!userId || !grant) throw new Error('Forbidden');
+    return { actorId: userId, actorType: 'workspace_admin', userId };
 }
 
 function getBridgeSecret(): string | null {
@@ -151,15 +86,24 @@ async function computeBridgeSignature(
  * Purpose:
  * Checks if a user has an admin grant.
  */
-export const isAdmin = query({
-    args: { user_id: v.id('users') },
+export const isAdmin = internalQuery({
+    args: { user_id: v.optional(v.id('users')) },
     handler: async (ctx, args) => {
-        const adminGrant = await ctx.db
-            .query('admin_users')
-            .withIndex('by_user', (q) => q.eq('user_id', args.user_id))
-            .first();
-
-        return adminGrant !== null;
+        const identity = await ctx.auth.getUserIdentity();
+        if (!identity) throw new Error('Not authenticated');
+        let userId = args.user_id;
+        if (identity.issuer !== ADMIN_IDENTITY_ISSUER) {
+            if (!isTrustedServerIdentity(identity)) throw new Error('Forbidden');
+            const provider = inferProviderFromIssuer(identity.issuer);
+            const account = await ctx.db.query('auth_accounts').withIndex('by_provider', (q) =>
+                q.eq('provider', provider).eq('provider_user_id', identity.subject)).first();
+            if (!account || (userId && userId !== account.user_id)) return false;
+            userId = account.user_id;
+        }
+        if (!userId) return false;
+        const id = userId;
+        const grant = await ctx.db.query('admin_users').withIndex('by_user', (q) => q.eq('user_id', id)).first();
+        return grant !== null;
     },
 });
 
@@ -196,15 +140,6 @@ export const ensureDeploymentAdmin = mutation({
             throw new Error('Unauthorized: User not found');
         }
 
-        const existing = await ctx.db
-            .query('admin_users')
-            .withIndex('by_user', (q) => q.eq('user_id', authAccount.user_id))
-            .first();
-
-        if (existing) {
-            return { created: false, userId: authAccount.user_id };
-        }
-
         const secret = getBridgeSecret();
         if (!secret) {
             throw new Error('Forbidden: OR3_ADMIN_JWT_SECRET not configured');
@@ -218,6 +153,15 @@ export const ensureDeploymentAdmin = mutation({
 
         if (expectedSignature !== args.bridge_signature) {
             throw new Error('Forbidden: Invalid super admin bridge signature');
+        }
+
+        const existing = await ctx.db
+            .query('admin_users')
+            .withIndex('by_user', (q) => q.eq('user_id', authAccount.user_id))
+            .first();
+
+        if (existing) {
+            return { created: false, userId: authAccount.user_id };
         }
 
         await ctx.db.insert('admin_users', {
@@ -270,7 +214,7 @@ async function logAudit(
  * Purpose:
  * Lists all admin users with basic profile info.
  */
-export const listAdmins = query({
+export const listAdmins = internalQuery({
     args: {},
     handler: async (ctx) => {
         // Verify caller is an admin
@@ -303,7 +247,7 @@ export const listAdmins = query({
  * Purpose:
  * Grants admin access to a user and records an audit entry.
  */
-export const grantAdmin = mutation({
+export const grantAdmin = internalMutation({
     args: {
         user_id: v.id('users'),
     },
@@ -355,7 +299,7 @@ export const grantAdmin = mutation({
  * Purpose:
  * Revokes admin access for a user and records an audit entry.
  */
-export const revokeAdmin = mutation({
+export const revokeAdmin = internalMutation({
     args: {
         user_id: v.id('users'),
     },
@@ -398,7 +342,7 @@ export const revokeAdmin = mutation({
  * Purpose:
  * Searches users by email or display name with prefix matching.
  */
-export const searchUsers = query({
+export const searchUsers = internalQuery({
     args: {
         query: v.string(),
         limit: v.optional(v.number()),
@@ -461,7 +405,7 @@ export const searchUsers = query({
  * Purpose:
  * Lists workspaces with pagination and optional deleted filtering.
  */
-export const listWorkspaces = query({
+export const listWorkspaces = internalQuery({
     args: {
         search: v.optional(v.string()),
         include_deleted: v.optional(v.boolean()),
@@ -552,13 +496,13 @@ export const listWorkspaces = query({
  * Purpose:
  * Returns a single workspace with owner and member counts.
  */
-export const getWorkspace = query({
+export const getWorkspace = internalQuery({
     args: {
         workspace_id: v.id('workspaces'),
     },
     handler: async (ctx, args) => {
         // Verify caller is an admin
-        await requireAdmin(ctx);
+        await requireAdmin(ctx, args.workspace_id);
 
         const workspace = await ctx.db.get(args.workspace_id);
 
@@ -594,7 +538,7 @@ export const getWorkspace = query({
  * Purpose:
  * Creates a workspace on behalf of a user and records an audit entry.
  */
-export const createWorkspace = mutation({
+export const createWorkspace = internalMutation({
     args: {
         name: v.string(),
         description: v.optional(v.string()),
@@ -672,7 +616,7 @@ export const createWorkspace = mutation({
  * Purpose:
  * Soft deletes a workspace and records an audit entry.
  */
-export const softDeleteWorkspace = mutation({
+export const softDeleteWorkspace = internalMutation({
     args: {
         workspace_id: v.id('workspaces'),
         deleted_at: v.number(),
@@ -711,7 +655,7 @@ export const softDeleteWorkspace = mutation({
  * Purpose:
  * Restores a soft-deleted workspace.
  */
-export const restoreWorkspace = mutation({
+export const restoreWorkspace = internalMutation({
     args: {
         workspace_id: v.id('workspaces'),
     },
@@ -742,13 +686,13 @@ export const restoreWorkspace = mutation({
  * Purpose:
  * Lists members for a workspace.
  */
-export const listWorkspaceMembers = query({
+export const listWorkspaceMembers = internalQuery({
     args: {
         workspace_id: v.id('workspaces'),
     },
     handler: async (ctx, args) => {
         // Verify caller is an admin
-        await requireAdmin(ctx);
+        await requireAdmin(ctx, args.workspace_id);
 
         const members = await ctx.db
             .query('workspace_members')
@@ -778,7 +722,7 @@ export const listWorkspaceMembers = query({
  * Purpose:
  * Adds or updates a member with the given role.
  */
-export const upsertWorkspaceMember = mutation({
+export const upsertWorkspaceMember = internalMutation({
     args: {
         workspace_id: v.id('workspaces'),
         email_or_provider_id: v.string(),
@@ -787,7 +731,7 @@ export const upsertWorkspaceMember = mutation({
     },
     handler: async (ctx, args) => {
         // Verify caller is an admin
-        await requireAdmin(ctx);
+        await requireAdmin(ctx, args.workspace_id);
 
         const provider = args.provider ?? 'clerk';
         const identifier = args.email_or_provider_id.trim();
@@ -872,7 +816,7 @@ export const upsertWorkspaceMember = mutation({
  * Purpose:
  * Updates an existing member role.
  */
-export const setWorkspaceMemberRole = mutation({
+export const setWorkspaceMemberRole = internalMutation({
     args: {
         workspace_id: v.id('workspaces'),
         user_id: v.string(),
@@ -880,7 +824,7 @@ export const setWorkspaceMemberRole = mutation({
     },
     handler: async (ctx, args) => {
         // Verify caller is an admin
-        await requireAdmin(ctx);
+        await requireAdmin(ctx, args.workspace_id);
 
         const member = await ctx.db
             .query('workspace_members')
@@ -934,14 +878,14 @@ export const setWorkspaceMemberRole = mutation({
  * Purpose:
  * Removes a member from a workspace.
  */
-export const removeWorkspaceMember = mutation({
+export const removeWorkspaceMember = internalMutation({
     args: {
         workspace_id: v.id('workspaces'),
         user_id: v.string(),
     },
     handler: async (ctx, args) => {
         // Verify caller is an admin
-        await requireAdmin(ctx);
+        await requireAdmin(ctx, args.workspace_id);
 
         const member = await ctx.db
             .query('workspace_members')
@@ -1002,7 +946,7 @@ export const removeWorkspaceMember = mutation({
  * @deprecated Runtime callers use `hostSettings.getHostSetting`, which is
  * server-mediated and does not require deployment-admin membership.
  */
-export const getWorkspaceSetting = query({
+export const getWorkspaceSetting = internalQuery({
     args: {
         workspace_id: v.id('workspaces'),
         key: v.string(),
@@ -1024,7 +968,7 @@ export const getWorkspaceSetting = query({
  * @deprecated Runtime callers use `hostSettings.setHostSetting`, which is
  * server-mediated and does not require deployment-admin membership.
  */
-export const setWorkspaceSetting = mutation({
+export const setWorkspaceSetting = internalMutation({
     args: {
         workspace_id: v.id('workspaces'),
         key: v.string(),
@@ -1045,7 +989,7 @@ export const setWorkspaceSetting = mutation({
  *
  * @deprecated Runtime callers use `hostSettings.compareAndSetHostSetting`.
  */
-export const compareAndSetWorkspaceSetting = mutation({
+export const compareAndSetWorkspaceSetting = internalMutation({
     args: {
         workspace_id: v.id('workspaces'),
         key: v.string(),

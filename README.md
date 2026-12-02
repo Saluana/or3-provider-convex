@@ -236,7 +236,7 @@ backend before persistence services register.
 | Variable | Required | Description |
 |---|---|---|
 | `VITE_CONVEX_URL` | yes | Convex deployment URL |
-| `CONVEX_SELF_HOSTED_ADMIN_KEY` | yes (server persistence) | Server-only admin credential required for native storage, internal auth/session, background-job, notification, webhook, and rate-limit functions. Keep it out of public runtime config and browser bundles |
+| `CONVEX_SELF_HOSTED_ADMIN_KEY` | yes (server persistence) | Server-only admin credential required for native storage, dashboard operations, internal auth/session, background-job, notification, webhook, and rate-limit functions. Keep it out of public runtime config and browser bundles |
 | `SSR_AUTH_ENABLED` | yes | Set to `true` to enable SSR auth |
 | `OR3_SYNC_PROVIDER` | when sync enabled | Set to `convex` (the default when sync is enabled) |
 | `NUXT_PUBLIC_STORAGE_PROVIDER` | when storage enabled | Set to `convex` (the default when storage is enabled) |
@@ -251,7 +251,7 @@ Optional:
 Deployment-side variables (set in the Convex deployment, e.g. `bunx convex env set`):
 
 - `CLERK_ISSUER_URL` — consumed by `convex/auth.config.ts` for Clerk JWT validation; must be HTTPS. Backend-only values like this and the shared `OR3_ADMIN_JWT_SECRET` never appear in `.env` or browser bundles.
-- `CLERK_SECRET_KEY` may be used instead of `CONVEX_SELF_HOSTED_ADMIN_KEY` for admin-store authentication when Clerk is the auth provider.
+- The signed Clerk enrollment bridge lets a super admin grant dashboard access to the linked Clerk account. Its `OR3_ADMIN_JWT_SECRET` must match the host. Administrative data operations require the server-side Convex deployment key.
 
 ### 4. Host integration
 
@@ -282,6 +282,10 @@ The provider registers itself via the OR3 hook/registry system at startup (Nitro
 separate identifiers. Provisioning and existing-user lookup both return the
 canonical Convex `users` document ID; provider subjects (including Basic Auth
 UUIDs) are used only to authenticate and resolve the corresponding account.
+File access and webhook delivery check membership in the named workspace.
+Switching the active workspace preserves that membership. Revocation and
+workspace deletion take effect on the next check. The matching backend resolves
+the named membership in one server request.
 
 Auxiliary persistence is not part of the public Convex API. Background-job,
 notification, webhook, and rate-limit functions are registered as internal and
@@ -352,7 +356,7 @@ The `init` command installs the Convex backend into `convex/`:
 Native download URLs issued by earlier provider versions remain permanent
 bearer links until the corresponding blob is deleted or rotated. Redeploying
 the backend secures newly issued downloads; it cannot revoke historical native
-URLs. See [Convex file storage](https://docs.convex.dev/file-storage/overview).
+URLs. On hard workspace deletion, bounded background transactions remove native originals with verified upload receipts, including replaced originals. For a workspace deleted before this upgrade, an operator with its confirmed ID can invoke the internal `storage:purgeWorkspaceUploads` mutation with that ID as `workspace_id`. The worker checks that the workspace is gone and preserves other workspaces’ bindings and external objects. Pre-receipt originals need operator ownership verification before removal. See [Convex file storage](https://docs.convex.dev/file-storage/overview).
 
 - **Internal persistence** (background jobs, notifications, webhooks, rate limits, connect) is invoked only by admin-authenticated server adapters; the underlying Convex functions are internal-only.
 - **Mixed-runtime tools** — Internal atomic claim/settle mutations assign each
@@ -447,9 +451,8 @@ Access model:
   boundary, and workspace owners/editors never need deployment-admin
   membership to use plugins.
 - The adapter fails closed when `CONVEX_SELF_HOSTED_ADMIN_KEY` is missing.
-- `admin.getWorkspaceSetting`/`setWorkspaceSetting`/`compareAndSetWorkspaceSetting`
-  are kept for the deployment-admin bridge and now read/write the same private
-  table.
+- The `admin` data functions and deployment grant lookup are internal. The host checks dashboard access, then Convex rechecks the grant and owner membership for workspace management. Deployment-wide operations require the super-admin identity. The signed Clerk enrollment mutation remains public and can grant only the authenticated subject.
+- Deploy the matching administrator, storage and workspace templates together with the provider runtime. On a customized backend, review `init --update` conflicts. The deployed backend digest must match the rebuilt provider.
 
 Legacy migration: `getLegacyWorkspaceSetting` lets the host inspect old `kv`
 values, and the host policy decides what may be copied. User setup values and
@@ -486,6 +489,9 @@ prints its selected path; restart it after provider edits. Missing repositories
 or failed builds fall back to installed packages with a warning.
 `OR3_LOCAL_PROVIDERS=false` disables local selection. Production builds use the
 installed package, so local development does not publish these changes.
+
+Manual runs of **Publish npm package** qualify the selected revision. To
+publish the qualified tarball, push a `v<version>` tag matching `package.json`.
 
 ### Canonical compaction history reader (unreleased)
 
@@ -537,7 +543,7 @@ Deploy the updated schema, storage.ts, sync.ts, storageDeletion.ts and workspace
 
 ## Instance signup invitations
 
-The updated host distinguishes signup invites from existing team invites. Signup invites create a private workspace with only the recipient as owner; team invites retain their selected workspace and role. This requires the updated host and rebuilt provider artifacts, rather than the existing published release alone.
+The updated host distinguishes signup invites from existing team invites. Signup invites create a private workspace for the recipient. A team invite also grants the chosen role in the shared workspace. When someone joins from a link or registration form, their first chat opens in their private workspace. They can select the joined team from the workspace switcher. This requires the updated host and rebuilt provider artifacts, rather than the existing published release alone.
 
 Signup invite functions are trusted internal Convex functions called through the existing SSR bridge. One mutation creates the canonical user/mapping/private workspace/owner membership/active pointer/receipt; same-identity replay performs no writes. Deploy matching updated backend functions with the rebuilt provider. Missing functions fail explicitly; existing backend digest/version guards remain in force. Millisecond history pages omit hashes, cap at 100 rows, and retain terminal receipts for 90 days with cleanup capped at 100 per create/list call. Transaction qualification uses the disposable backend lifecycle harness in signup mode.
 

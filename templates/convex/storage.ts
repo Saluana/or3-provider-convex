@@ -21,6 +21,7 @@
  * - Per-file authorization beyond workspace membership
  */
 
+import { makeFunctionReference } from 'convex/server';
 import { ConvexError, v } from 'convex/values';
 import { internalMutation, internalQuery, query, type MutationCtx, type QueryCtx } from './_generated/server';
 import type { Id } from './_generated/dataModel';
@@ -620,6 +621,46 @@ export const gcDeletedFiles = internalMutation({
         }
 
         return { deletedCount, scannedCount: candidates.length };
+    },
+});
+
+// Hard deletion removes canonical metadata. Verified upload receipts survive
+// long enough to identify native originals, including replaced versions. Each
+// transaction advances by deleting one page of this workspace’s receipts.
+export const purgeWorkspaceUploads = internalMutation({
+    args: { workspace_id: v.id('workspaces') },
+    handler: async (ctx, args) => {
+        if (await ctx.db.get(args.workspace_id)) return;
+        const receipts = await ctx.db.query('upload_intents').withIndex('by_workspace_status',
+            q => q.eq('workspace_id', args.workspace_id)).take(MAX_GC_DELETE_LIMIT);
+        for (const receipt of receipts) {
+            const id = receipt.storage_id;
+            if (id && receipt.status === 'consumed' && (!receipt.storage_provider_id || receipt.storage_provider_id === 'convex')) {
+                // Historical records may disagree about ownership. Any
+                // surviving workspace binding keeps the object intact.
+                const foreignMetadata = await ctx.db.query('file_meta').withIndex('by_storage_id', q => q.eq('storage_id', id)).first();
+                const owners = await ctx.db.query('upload_intents')
+                    .withIndex('by_storage_id', q => q.eq('storage_id', id)).take(2);
+                // Duplicates from this workspace will be removed on this or a
+                // later page. Delete bytes only when their last receipt goes.
+                if (!foreignMetadata && owners.length === 1 && owners[0]?._id === receipt._id
+                    && await ctx.db.system.get(id)) {
+                    await ctx.storage.delete(id);
+                }
+            }
+            await ctx.db.delete(receipt._id);
+        }
+        const remaining = MAX_GC_DELETE_LIMIT - receipts.length;
+        const retained = remaining ? await ctx.db.query('retained_storage').withIndex('by_workspace_hash',
+            q => q.eq('workspace_id', args.workspace_id)).take(remaining) : [];
+        for (const row of retained) await ctx.db.delete(row._id);
+        if (retained.length === remaining) {
+            await ctx.scheduler.runAfter(0, makeFunctionReference<'mutation'>('storage:purgeWorkspaceUploads'), args);
+            return;
+        }
+        const usage = await ctx.db.query('storage_usage').withIndex('by_workspace',
+            q => q.eq('workspace_id', args.workspace_id)).first();
+        if (usage) await ctx.db.delete(usage._id);
     },
 });
 

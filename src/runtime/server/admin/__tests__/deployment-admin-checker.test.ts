@@ -10,12 +10,7 @@ vi.mock('../../auth/convex-auth-workspace-store', () => ({
 }));
 
 vi.mock('../../../utils/convex-api', () => ({
-    convexApi: {
-        admin: { isAdmin: 'admin.isAdmin' },
-    },
-    convexInternalApi: {
-        users: { getAuthAccountByProvider: 'users.getAuthAccountByProvider' },
-    },
+    convexInternalApi: { admin: { isAdmin: 'admin.isAdmin' } },
 }));
 
 import { ConvexDeploymentAdminChecker } from '../deployment-admin-checker';
@@ -27,24 +22,18 @@ describe('ConvexDeploymentAdminChecker', () => {
     });
 
     it('uses the subject-bound admin client for identity lookup', async () => {
-        queryMock
-            .mockResolvedValueOnce({ user_id: 'user-1' })
-            .mockResolvedValueOnce(true);
+        queryMock.mockResolvedValueOnce(true);
 
         await expect(
             new ConvexDeploymentAdminChecker().checkDeploymentAdmin('subject-1', 'clerk')
         ).resolves.toBe(true);
 
         expect(getAdminConvexClientMock).toHaveBeenCalledWith('clerk', 'subject-1');
-        expect(queryMock).toHaveBeenNthCalledWith(
-            1,
-            'users.getAuthAccountByProvider',
-            { provider: 'clerk', provider_user_id: 'subject-1' }
-        );
+        expect(queryMock).toHaveBeenCalledExactlyOnceWith('admin.isAdmin', {});
     });
 
     it('fails closed when the subject has no internal mapping', async () => {
-        queryMock.mockResolvedValueOnce(null);
+        queryMock.mockResolvedValueOnce(false);
 
         await expect(
             new ConvexDeploymentAdminChecker().checkDeploymentAdmin('missing', 'clerk')

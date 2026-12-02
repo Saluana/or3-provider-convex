@@ -7,6 +7,9 @@ import {
 } from '../../../templates/convex/authz';
 
 const templateRootUrl = new URL('../../../templates/convex/', import.meta.url);
+const adminFunctions = await import(
+    /* @vite-ignore */ new URL('admin.ts', templateRootUrl).href
+);
 const syncFunctions = await import(
     /* @vite-ignore */ new URL('sync.ts', templateRootUrl).href
 );
@@ -417,6 +420,14 @@ describe('Convex authorization boundary', () => {
         ]) {
             expect(registered(fn).isInternal).toBe(true);
             expect(registered(fn).isPublic).not.toBe(true);
+        }
+    });
+
+    it('exposes only signed enrollment from the administration module to direct clients', () => {
+        expect(registered(adminFunctions.ensureDeploymentAdmin).isPublic).toBe(true);
+        for (const [name, fn] of Object.entries(adminFunctions)) {
+            if (name === 'ensureDeploymentAdmin' || !('_handler' in Object(fn))) continue;
+            expect(registered(fn).isInternal, name).toBe(true);
         }
     });
 
@@ -861,6 +872,28 @@ describe('Convex authorization boundary', () => {
 
 
 describe('signup invitation trusted bridge', () => {
+    it('retains the team role and creates a separate private active workspace on ambient admission', async () => {
+        const email = 'recipient@example.test';
+        const { ctx, inserted } = makeDirectCtx({ identity: {
+            subject: 'recipient', issuer: 'https://or3.ai/auth/basic-auth', or3_server: true, email,
+        } });
+        ctx.db.query.mockImplementation((table: string) => ({
+            withIndex: () => ({ first: async () => table === 'auth_invites'
+                ? { _id: 'invite', workspace_id: 'workspace-1', role: 'editor', status: 'pending', email, expires_at: Date.now() + 60000 }
+                : null }),
+        }));
+        const result = await registered(workspaceFunctions.acceptInviteAndProvisionUser)._handler(ctx, {
+            provider: 'basic-auth', provider_user_id: 'recipient', email, workspace_id: 'workspace-1',
+            token_hash: 'invite', personal_workspace: true,
+        });
+        expect(result.personalWorkspace).toMatchObject({ workspaceId: 'workspaces-1', workspaceName: 'My Workspace' });
+        expect(inserted.filter(entry => entry.table === 'workspace_members').map(entry => entry.value)).toEqual(expect.arrayContaining([
+            expect.objectContaining({ workspace_id: 'workspace-1', user_id: result.user_id, role: 'editor' }),
+            expect.objectContaining({ workspace_id: 'workspaces-1', user_id: result.user_id, role: 'owner' }),
+        ]));
+        expect(ctx.db.patch).toHaveBeenCalledWith(result.user_id, { active_workspace_id: 'workspaces-1' });
+    });
+
     it('refuses provider-only code lookup before reading invitation email addresses', async () => {
         const ctx = makeCtx({ identity: { subject: 'recipient', issuer: 'https://or3.ai/auth/basic-auth', email: 'recipient@example.test' } });
         await expect(registered(workspaceFunctions.findSignupInviteByTokenHash)._handler(ctx, { token_hash: 'hash' }))

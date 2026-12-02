@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+const getAdminConvexClient = vi.hoisted(() => vi.fn());
+vi.mock('../../../auth/convex-auth-workspace-store', () => ({ getAdminConvexClient }));
+
 const getConvexGatewayClient = vi.fn();
 const getConvexAdminGatewayClient = vi.fn();
 const useRuntimeConfig = vi.fn();
@@ -28,6 +31,7 @@ vi.mock('convex/server', () => ({
         admin: {
             compareAndSetWorkspaceSetting: 'admin.compareAndSetWorkspaceSetting',
             createWorkspace: 'admin.createWorkspace',
+            ensureDeploymentAdmin: 'admin.ensureDeploymentAdmin',
             getWorkspace: 'admin.getWorkspace',
             getWorkspaceSetting: 'admin.getWorkspaceSetting',
             grantAdmin: 'admin.grantAdmin',
@@ -95,6 +99,41 @@ describe('createConvexWorkspaceAccessStore', () => {
 
         expect(getConvexAdminGatewayClient).toHaveBeenCalledTimes(1);
         expect(resolveProviderToken).not.toHaveBeenCalled();
+    });
+
+    it('keeps a workspace dashboard usable for a bound owner without a browser token broker', async () => {
+        useRuntimeConfig.mockReturnValue({ auth: { provider: 'basic-auth' }, sync: { convexAdminKey: 'admin-key' } });
+        listProviderTokenBrokerIds.mockReturnValue([]);
+        const rows = [{ userId: 'owner-id', role: 'owner' }];
+        const query = vi.fn().mockResolvedValue(rows);
+        getAdminConvexClient.mockReturnValue({ query });
+        const event = { context: { admin: {
+            principal: { kind: 'workspace_admin', userId: 'owner-id' },
+            session: { authenticated: true, user: { id: 'owner-id' }, providerUserId: 'subject-owner', workspace: { id: 'ws' } },
+        } } } as any;
+        const { createConvexWorkspaceAccessStore } = await import('../convex-store');
+        await expect(createConvexWorkspaceAccessStore(event).listMembers({ workspaceId: 'ws' })).resolves.toEqual(rows);
+        expect(getAdminConvexClient).toHaveBeenCalledWith('basic-auth', 'subject-owner');
+    });
+
+    it('preserves signed Clerk enrollment for the operator’s linked account without authorizing other grant targets', async () => {
+        useRuntimeConfig.mockReturnValue({ auth: { provider: 'clerk' }, sync: { convexAdminKey: '' }, admin: { auth: { jwtSecret: 'fixture' } } });
+        listProviderTokenBrokerIds.mockReturnValue(['clerk']);
+        resolveProviderToken.mockResolvedValue('fixture-token');
+        const mutation = vi.fn().mockResolvedValue({ created: true });
+        getConvexGatewayClient.mockReturnValue({ mutation });
+        const event = { context: { admin: {
+            principal: { kind: 'super_admin', username: 'operator' },
+            session: { user: { id: 'linked-user' }, providerUserId: 'linked-subject' },
+        } } } as any;
+        const { createConvexAdminUserStore } = await import('../convex-store');
+        const store = createConvexAdminUserStore(event);
+        await store.grantAdmin({ userId: 'linked-user' });
+        expect(mutation).toHaveBeenCalledExactlyOnceWith('admin.ensureDeploymentAdmin', {
+            admin_username: 'operator', bridge_signature: expect.stringMatching(/^[a-f0-9]{64}$/),
+        });
+        await expect(store.grantAdmin({ userId: 'other-user' })).rejects.toMatchObject({ statusCode: 503 });
+        expect(mutation).toHaveBeenCalledTimes(1);
     });
 
     it('uses the private host-settings compare-and-set without admin membership', async () => {

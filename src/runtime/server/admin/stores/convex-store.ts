@@ -6,32 +6,16 @@
  * as the backend. This module handles the complexities of server-side
  * authentication and privileged data access.
  *
- * Responsibilities:
- * - Implementing WorkspaceAccessStore, WorkspaceSettingsStore, and AdminUserStore.
- * - Authenticating super admins via Clerk JWTs or Convex Admin Keys.
- * - Bridging admin identities for deployment-level mutation access.
- * - Validating and converting IDs between the Admin API and Convex internals.
- *
- * Architecture:
- * This implementation relies on the Convex Gateway Client utilities to perform
- * mutation and query requests. It uses a session-based caching mechanism
- * (`__or3_super_admin_grant_done`) to avoid redundant deployment grants.
- *
- * Workspace settings are different: they live in the private `host_settings`
- * table and are always accessed with the deployment admin key as a trusted
- * host-server identity. That keeps ordinary workspace users (including
- * workspace owners) out of deployment-admin membership while the OR3 host
- * route remains the business authorization boundary.
- *
- * Constraints:
- * - Requires either `CLERK_SECRET_KEY` or `CONVEX_SELF_HOSTED_ADMIN_KEY` for auth.
- * - Access and admin-user mutations require an authenticated principal Kind of
- *   `super_admin`; settings uses the admin key plus the `or3_server` marker.
+ * Administrative data calls use the deployment key and the authenticated
+ * dashboard principal. The host authorizes each route and the backend checks
+ * live grants and membership for workspace management. Private host settings
+ * use a distinct server identity after their host route authorizes the action.
  */
 import type { H3Event } from 'h3';
 import { createError } from 'h3';
 import { createHmac } from 'crypto';
 import { convexApi as api, convexInternalApi as internalApi } from '../../../utils/convex-api';
+import { getAdminConvexClient } from '../../auth/convex-auth-workspace-store';
 import type { GenericId as Id } from 'convex/values';
 import type {
     WorkspaceAccessStore,
@@ -51,8 +35,8 @@ import { resolveProviderToken } from '~~/server/auth/token-broker/resolve';
 import { listProviderTokenBrokerIds } from '~~/server/auth/token-broker/registry';
 
 type AdminContextShape = {
-    principal?: { kind?: string; username?: string };
-    session?: { providerUserId?: string };
+    principal?: { kind?: string; username?: string; userId?: string };
+    session?: { providerUserId?: string; user?: { id: string }; workspace?: { id: string } };
 };
 
 /**
@@ -70,38 +54,15 @@ function buildAdminIdentity(username: string) {
     };
 }
 
-/**
- * Ensures that a super admin has the necessary deployment-level permissions
- * in Convex before performing sensitive mutations.
- *
- * Behavior:
- * Generates an HMAC signature (`bridge_signature`) using the `OR3_ADMIN_JWT_SECRET`
- * to verify the server's authority to grant admin status to a specific Clerk user.
- *
- * Constraints:
- * - Only runs once per request (cached on `event.context`).
- * - Requires `OR3_ADMIN_JWT_SECRET` to be synchronized between the Nuxt server
- *   and the Convex environment.
- */
-async function ensureSuperAdminDeploymentGrant(
-    event: H3Event,
-    client: ReturnType<typeof getConvexGatewayClient>
-): Promise<void> {
-    const adminContext = event.context.admin as AdminContextShape | undefined;
-    const principal = adminContext?.principal;
-    if (!principal || principal.kind !== 'super_admin') return;
-    if (event.context.__or3_super_admin_grant_done) return;
-    event.context.__or3_super_admin_grant_done = true;
-
-    const adminUsername = principal.username;
-    const providerUserId = adminContext.session?.providerUserId;
-    if (!adminUsername || !providerUserId) {
-        throw createError({
-            statusCode: 401,
-            statusMessage: 'Missing Clerk session for super admin bridging',
-        });
+// A super admin may explicitly enroll the linked Clerk account using the
+// signed bridge. Its JWT and grant cannot authorize administrative data calls.
+async function enrollLinkedClerkAccount(event: H3Event, providerUserId: string, adminUsername: string) {
+    if (!listProviderTokenBrokerIds().includes('clerk')) {
+        throw createError({ statusCode: 501, statusMessage: 'Clerk token broker is unavailable' });
     }
-
+    const token = await resolveProviderToken(event, { providerId: CONVEX_PROVIDER_ID, template: CONVEX_JWT_TEMPLATE });
+    if (!token) throw createError({ statusCode: 401, statusMessage: 'Missing authentication token' });
+    const client = getConvexGatewayClient(event, token);
     const config = useRuntimeConfig(event);
     const secret = config.admin.auth.jwtSecret;
     if (!secret) {
@@ -165,58 +126,21 @@ function validateUserId(id: string): Id<'users'> {
     return id as Id<'users'>;
 }
 
-/**
- * Resolves an authenticated Convex client based on the current request context.
- *
- * Logic:
- * 1. If `super_admin` principal exists and a Convex Admin Key is provided,
- *    returns a client using manual OIDC identity bridging.
- * 2. Otherwise, attempts to retrieve a Clerk JWT from the current session.
- * 3. Validates that the provider is 'clerk'.
- * 4. Ensures super admin deployment grants are applied if necessary.
- *
- * @throws 401/403/501 Error if authentication fails or is misconfigured.
- */
-async function getConvexClientWithAuth(event: H3Event) {
+function getConvexClientWithAuth(event: H3Event, workspaceId?: string) {
     const config = useRuntimeConfig(event);
-    const authProvider = config.auth.provider;
-    const adminContext = event.context.admin as AdminContextShape | undefined;
-    const principal = adminContext?.principal;
-
-    if (principal?.kind === 'super_admin') {
-        const adminKey = config.sync.convexAdminKey.trim();
-        if (adminKey) {
-            const identity = buildAdminIdentity(principal.username || 'super_admin');
-            return getConvexAdminGatewayClient(event, adminKey, identity);
-        }
+    const admin = event.context.admin as AdminContextShape | undefined;
+    const principal = admin?.principal;
+    if (!principal) throw createError({ statusCode: 401, statusMessage: 'Dashboard authentication required' });
+    const adminKey = config.sync.convexAdminKey?.trim();
+    if (!adminKey) throw createError({ statusCode: 503, statusMessage: 'Convex admin key is required for dashboard operations' });
+    if (principal.kind === 'super_admin') {
+        return getConvexAdminGatewayClient(event, adminKey, buildAdminIdentity(principal.username || 'super_admin'));
     }
-
-    const brokerIds = listProviderTokenBrokerIds();
-    if (!brokerIds.includes(authProvider)) {
-        throw createError({
-            statusCode: 501,
-            statusMessage:
-                `Convex-based admin dashboard requires a ProviderTokenBroker for ` +
-                `auth provider "${authProvider}". Install the provider package that ` +
-                `registers this broker (e.g. or3-provider-${authProvider}).`,
-        });
+    if (principal.kind === 'workspace_admin' && workspaceId && workspaceId === admin?.session?.workspace?.id
+        && principal.userId && principal.userId === admin.session.user?.id && admin.session.providerUserId) {
+        return getAdminConvexClient(config.auth.provider, admin.session.providerUserId);
     }
-
-    const token = await resolveProviderToken(event, {
-        providerId: CONVEX_PROVIDER_ID,
-        template: CONVEX_JWT_TEMPLATE,
-    });
-    if (!token) {
-        throw createError({
-            statusCode: 401,
-            statusMessage: 'Missing authentication token',
-        });
-    }
-    const client = getConvexGatewayClient(event, token);
-    if (principal?.kind === 'super_admin' && adminContext?.session?.providerUserId) {
-        await ensureSuperAdminDeploymentGrant(event, client);
-    }
-    return client;
+    throw createError({ statusCode: 403, statusMessage: 'Forbidden' });
 }
 
 /**
@@ -225,46 +149,49 @@ async function getConvexClientWithAuth(event: H3Event) {
 export function createConvexWorkspaceAccessStore(
     event: H3Event
 ): WorkspaceAccessStore {
+    async function upsertMember(input: {
+        workspaceId: string;
+        emailOrProviderId: string;
+        role: 'owner' | 'editor' | 'viewer';
+        provider?: string;
+    }) {
+        const { workspaceId, emailOrProviderId, role, provider } = input;
+        const client = getConvexClientWithAuth(event, workspaceId);
+        await client.mutation(internalApi.admin.upsertWorkspaceMember, {
+            workspace_id: validateWorkspaceId(workspaceId),
+            email_or_provider_id: emailOrProviderId,
+            role,
+            provider,
+        });
+    }
+
     return {
         async listMembers({ workspaceId }) {
-            const client = await getConvexClientWithAuth(event);
-            return await client.query(api.admin.listWorkspaceMembers, {
+            const client = getConvexClientWithAuth(event, workspaceId);
+            return await client.query(internalApi.admin.listWorkspaceMembers, {
                 workspace_id: validateWorkspaceId(workspaceId),
             });
         },
-        async upsertMember(input: {
-            workspaceId: string;
-            emailOrProviderId: string;
-            role: 'owner' | 'editor' | 'viewer';
-            provider?: string;
-        }) {
-            const { workspaceId, emailOrProviderId, role, provider } = input;
-            const client = await getConvexClientWithAuth(event);
-            await client.mutation(api.admin.upsertWorkspaceMember, {
-                workspace_id: validateWorkspaceId(workspaceId),
-                email_or_provider_id: emailOrProviderId,
-                role,
-                provider,
-            });
-        },
+        upsertMember,
+        upsertExistingMember: upsertMember,
         async setMemberRole({ workspaceId, userId, role }) {
-            const client = await getConvexClientWithAuth(event);
-            await client.mutation(api.admin.setWorkspaceMemberRole, {
+            const client = getConvexClientWithAuth(event, workspaceId);
+            await client.mutation(internalApi.admin.setWorkspaceMemberRole, {
                 workspace_id: validateWorkspaceId(workspaceId),
                 user_id: userId,
                 role,
             });
         },
         async removeMember({ workspaceId, userId }) {
-            const client = await getConvexClientWithAuth(event);
-            await client.mutation(api.admin.removeWorkspaceMember, {
+            const client = getConvexClientWithAuth(event, workspaceId);
+            await client.mutation(internalApi.admin.removeWorkspaceMember, {
                 workspace_id: validateWorkspaceId(workspaceId),
                 user_id: userId,
             });
         },
         async listWorkspaces({ search, includeDeleted, page, perPage }) {
-            const client = await getConvexClientWithAuth(event);
-            return await client.query(api.admin.listWorkspaces, {
+            const client = getConvexClientWithAuth(event);
+            return await client.query(internalApi.admin.listWorkspaces, {
                 search,
                 include_deleted: includeDeleted,
                 page,
@@ -272,15 +199,15 @@ export function createConvexWorkspaceAccessStore(
             });
         },
         async getWorkspace({ workspaceId }) {
-            const client = await getConvexClientWithAuth(event);
-            const result = await client.query(api.admin.getWorkspace, {
+            const client = getConvexClientWithAuth(event, workspaceId);
+            const result = await client.query(internalApi.admin.getWorkspace, {
                 workspace_id: validateWorkspaceId(workspaceId),
             });
             return result as WorkspaceSummary | null;
         },
         async createWorkspace({ name, description, ownerUserId }) {
-            const client = await getConvexClientWithAuth(event);
-            const result = await client.mutation(api.admin.createWorkspace, {
+            const client = getConvexClientWithAuth(event);
+            const result = await client.mutation(internalApi.admin.createWorkspace, {
                 name,
                 description,
                 owner_user_id: validateUserId(ownerUserId),
@@ -288,21 +215,21 @@ export function createConvexWorkspaceAccessStore(
             return { workspaceId: result.workspace_id };
         },
         async softDeleteWorkspace({ workspaceId, deletedAt }) {
-            const client = await getConvexClientWithAuth(event);
-            await client.mutation(api.admin.softDeleteWorkspace, {
+            const client = getConvexClientWithAuth(event);
+            await client.mutation(internalApi.admin.softDeleteWorkspace, {
                 workspace_id: validateWorkspaceId(workspaceId),
                 deleted_at: deletedAt,
             });
         },
         async restoreWorkspace({ workspaceId }) {
-            const client = await getConvexClientWithAuth(event);
-            await client.mutation(api.admin.restoreWorkspace, {
+            const client = getConvexClientWithAuth(event);
+            await client.mutation(internalApi.admin.restoreWorkspace, {
                 workspace_id: validateWorkspaceId(workspaceId),
             });
         },
         async searchUsers({ query, limit }) {
-            const client = await getConvexClientWithAuth(event);
-            return await client.query(api.admin.searchUsers, {
+            const client = getConvexClientWithAuth(event);
+            return await client.query(internalApi.admin.searchUsers, {
                 query,
                 limit,
             });
@@ -403,30 +330,39 @@ export function createConvexWorkspaceSettingsStore(
 export function createConvexAdminUserStore(event: H3Event): AdminUserStore {
     return {
         async listAdmins(): Promise<AdminUserInfo[]> {
-            const client = await getConvexClientWithAuth(event);
-            return await client.query(api.admin.listAdmins, {});
+            const client = getConvexClientWithAuth(event);
+            return await client.query(internalApi.admin.listAdmins, {});
         },
         async grantAdmin({ userId }) {
-            const client = await getConvexClientWithAuth(event);
-            await client.mutation(api.admin.grantAdmin, {
+            const admin = event.context.admin as AdminContextShape | undefined;
+            const config = useRuntimeConfig(event);
+            const session = admin?.session;
+            if (!config.sync.convexAdminKey?.trim() && config.auth.provider === 'clerk'
+                && admin?.principal?.kind === 'super_admin' && admin.principal.username
+                && session?.providerUserId && session.user?.id === userId) {
+                await enrollLinkedClerkAccount(event, session.providerUserId, admin.principal.username);
+                return;
+            }
+            const client = getConvexClientWithAuth(event);
+            await client.mutation(internalApi.admin.grantAdmin, {
                 user_id: validateUserId(userId),
             });
         },
         async revokeAdmin({ userId }) {
-            const client = await getConvexClientWithAuth(event);
-            await client.mutation(api.admin.revokeAdmin, {
+            const client = getConvexClientWithAuth(event);
+            await client.mutation(internalApi.admin.revokeAdmin, {
                 user_id: validateUserId(userId),
             });
         },
         async isAdmin({ userId }) {
-            const client = await getConvexClientWithAuth(event);
-            return await client.query(api.admin.isAdmin, {
+            const client = getConvexClientWithAuth(event);
+            return await client.query(internalApi.admin.isAdmin, {
                 user_id: validateUserId(userId),
             });
         },
         async searchUsers({ query, limit }) {
-            const client = await getConvexClientWithAuth(event);
-            return await client.query(api.admin.searchUsers, {
+            const client = getConvexClientWithAuth(event);
+            return await client.query(internalApi.admin.searchUsers, {
                 query,
                 limit,
             });

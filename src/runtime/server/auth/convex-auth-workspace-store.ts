@@ -313,29 +313,13 @@ export class ConvexAuthWorkspaceStore implements AuthWorkspaceStore {
         userId: string;
         workspaceId: string;
     }): Promise<WorkspaceRole | null> {
-        const configuredProvider = getConfiguredAuthProvider();
-        const { provider, providerUserId } = await this.resolveProviderIdentityForInternalUser({
-            provider: configuredProvider,
-            userId: input.userId,
-        });
-        const convex = getAdminConvexClient(provider, providerUserId);
-
-        const resolved = await this.runConvexOperation('workspaces.resolveSession', () =>
-            convex.query(internalApi.workspaces.resolveSession, {
-                provider,
-                provider_user_id: providerUserId,
-            })
-        );
-
-        if (!resolved || resolved.id !== input.workspaceId) {
-            return null;
-        }
-
-        return resolved.role as WorkspaceRole;
+        const [workspace] = await this.listUserWorkspaces(input.userId, input.workspaceId);
+        return workspace?.role ?? null;
     }
 
     async listUserWorkspaces(
-        userId: string
+        userId: string,
+        workspaceId?: string
     ): Promise<
         Array<{
             id: string;
@@ -347,6 +331,24 @@ export class ConvexAuthWorkspaceStore implements AuthWorkspaceStore {
         }>
     > {
         const configuredProvider = getConfiguredAuthProvider();
+        if (workspaceId !== undefined) {
+            const server = getAdminConvexClient(configuredProvider, 'or3-server');
+            try {
+                const workspace = await this.runConvexOperation('workspaces.getUserWorkspace', () =>
+                    server.query(internalApi.workspaces.getUserWorkspace, {
+                        user_id: userId,
+                        workspace_id: workspaceId,
+                    })
+                );
+                return workspace ? [workspace] : [];
+            } catch (error) {
+                // Older templates expose only the subject-bound list. Fall back
+                // for a missing function and let authorization/transport errors surface.
+                if (!(error instanceof Error && /Could not find (?:public|internal) function[^\n]*workspaces:getUserWorkspace\b/.test(error.message))) {
+                    throw error;
+                }
+            }
+        }
         const { provider, providerUserId } = await this.resolveProviderIdentityForInternalUser({
             provider: configuredProvider,
             userId,
@@ -359,7 +361,7 @@ export class ConvexAuthWorkspaceStore implements AuthWorkspaceStore {
         const normalized = Array.isArray(workspaces)
             ? workspaces.filter(
                   (workspace): workspace is NonNullable<typeof workspace> =>
-                      Boolean(workspace)
+                      Boolean(workspace) && (workspaceId === undefined || workspace._id === workspaceId)
               )
             : [];
 
@@ -597,7 +599,7 @@ export class ConvexAuthWorkspaceStore implements AuthWorkspaceStore {
         displayName?: string;
         workspaceId: string;
         tokenHash: string;
-    }): Promise<InviteProvisionResult> {
+    }, personalWorkspace = false): Promise<InviteProvisionResult> {
         const provider = resolveConvexAuthProvider(input.provider);
         const convex = getAdminConvexClient(provider, input.providerUserId, {
             email: input.email,
@@ -611,6 +613,7 @@ export class ConvexAuthWorkspaceStore implements AuthWorkspaceStore {
                 name: input.displayName,
                 workspace_id: input.workspaceId as Id<'workspaces'>,
                 token_hash: input.tokenHash,
+                ...(personalWorkspace ? { personal_workspace: true } : {}),
             })
         ) as InviteProvisionResult & { user_id?: string };
 
@@ -629,7 +632,12 @@ export class ConvexAuthWorkspaceStore implements AuthWorkspaceStore {
             userId,
             role: result.role,
             createdUser: result.createdUser,
+            ...(result.personalWorkspace ? { personalWorkspace: result.personalWorkspace } : {}),
         };
+    }
+
+    acceptInviteWithPersonalWorkspace(input: Parameters<ConvexAuthWorkspaceStore['acceptInviteAndProvisionUser']>[0]) {
+        return this.acceptInviteAndProvisionUser(input, true);
     }
 
     async consumeInvite(input: {
