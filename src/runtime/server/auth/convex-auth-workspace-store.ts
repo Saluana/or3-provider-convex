@@ -89,6 +89,10 @@ export function getAdminConvexClient(
  * - Calls workspaces.resolveSession and workspaces.ensure
  * - Maps Convex workspace data to AuthWorkspaceStore interface
  */
+type ConvexTeamInviteResult = InviteProvisionResult & {
+    personalWorkspace?: { workspaceId: string; workspaceName: string };
+};
+
 export class ConvexAuthWorkspaceStore implements AuthWorkspaceStore {
     private readonly providerIdentityByInternalUserId = new Map<
         string,
@@ -599,7 +603,7 @@ export class ConvexAuthWorkspaceStore implements AuthWorkspaceStore {
         displayName?: string;
         workspaceId: string;
         tokenHash: string;
-    }, personalWorkspace = false): Promise<InviteProvisionResult> {
+    }, personalWorkspace = false): Promise<ConvexTeamInviteResult> {
         const provider = resolveConvexAuthProvider(input.provider);
         const convex = getAdminConvexClient(provider, input.providerUserId, {
             email: input.email,
@@ -615,7 +619,7 @@ export class ConvexAuthWorkspaceStore implements AuthWorkspaceStore {
                 token_hash: input.tokenHash,
                 ...(personalWorkspace ? { personal_workspace: true } : {}),
             })
-        ) as InviteProvisionResult & { user_id?: string };
+        ) as ConvexTeamInviteResult & { user_id?: string };
 
         if (!result.ok) return result;
         const userId = result.user_id ?? result.userId;

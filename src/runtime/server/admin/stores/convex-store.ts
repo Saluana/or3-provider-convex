@@ -148,7 +148,7 @@ function getConvexClientWithAuth(event: H3Event, workspaceId?: string) {
  */
 export function createConvexWorkspaceAccessStore(
     event: H3Event
-): WorkspaceAccessStore {
+): WorkspaceAccessStore & { upsertExistingMember: WorkspaceAccessStore['upsertMember'] } {
     async function upsertMember(input: {
         workspaceId: string;
         emailOrProviderId: string;

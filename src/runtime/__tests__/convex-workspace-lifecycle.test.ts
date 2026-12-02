@@ -107,7 +107,6 @@ function makeFixture(options: {
             [Symbol.asyncIterator]: async function* () { yield* builder.materialize(); },
             first: async () => builder.materialize()[0] ?? null,
             collect: async () => builder.materialize(),
-            async *[Symbol.asyncIterator]() { yield* builder.materialize(); },
             take: async (limit: number) => builder.materialize().slice(0, limit),
             materialize: () => {
                 const rows = (tables[table] ?? []).filter((row) => predicates.every((predicate) => predicate(row)));
