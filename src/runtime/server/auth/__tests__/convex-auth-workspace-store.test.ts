@@ -18,6 +18,7 @@ vi.mock('convex/server', () => ({
     anyApi: {
         workspaces: {
             resolveSession: 'workspaces.resolveSession',
+            getUserWorkspace: 'workspaces.getUserWorkspace',
             listInvitesInternal: 'workspaces.listInvitesInternal',
             ensure: 'workspaces.ensure',
             listMyWorkspaces: 'workspaces.listMyWorkspaces',
@@ -374,20 +375,46 @@ describe('ConvexAuthWorkspaceStore', () => {
         });
     });
 
-    it('getWorkspaceRole returns null for workspace mismatch', async () => {
+    // A durable workspace grant must survive a session switch, but never a
+    // revoked membership. Earlier scaffolds accept only the unfiltered query.
+    it('reads a named workspace role independently of the active selection', async () => {
         const { ConvexAuthWorkspaceStore } = await loadStore();
         const store = new ConvexAuthWorkspaceStore();
 
-        queryMock
-            .mockResolvedValueOnce({
-                user_id: 'u1',
-                provider: 'clerk',
-                provider_user_id: 'provider-u1',
-            })
-            .mockResolvedValueOnce({ id: 'ws-1', role: 'editor' });
-        await expect(
-            store.getWorkspaceRole({ userId: 'u1', workspaceId: 'ws-2' })
-        ).resolves.toBeNull();
+        queryMock.mockImplementation(async (name, args) => {
+            if (name === 'users.getAuthAccountByUserId') {
+                return { user_id: 'u1', provider: 'clerk', provider_user_id: 'provider-u1' };
+            }
+            if (name === 'workspaces.resolveSession') return { id: 'ws-selected', role: 'owner' };
+            return args.workspace_id === 'ws-team'
+                ? { id: 'ws-team', name: 'Team', role: 'editor', isActive: false }
+                : null;
+        });
+        await expect(store.getWorkspaceRole({ userId: 'u1', workspaceId: 'ws-team' })).resolves.toBe('editor');
+        await expect(store.getWorkspaceRole({ userId: 'u1', workspaceId: 'ws-revoked' })).resolves.toBeNull();
+        expect(queryMock).toHaveBeenCalledWith('workspaces.getUserWorkspace', { user_id: 'u1', workspace_id: 'ws-team' });
+        expect(queryMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('filters the older template list for the named workspace only', async () => {
+        const { ConvexAuthWorkspaceStore } = await loadStore();
+        const store = new ConvexAuthWorkspaceStore();
+        const missingQuery = new Error("Could not find public function for 'workspaces:getUserWorkspace'.");
+        queryMock.mockImplementation(async (name) => {
+            if (name === 'users.getAuthAccountByUserId') {
+                return { user_id: 'u1', provider: 'clerk', provider_user_id: 'provider-u1' };
+            }
+            if (name === 'workspaces.getUserWorkspace') throw missingQuery;
+            return [
+                { _id: 'ws-selected', name: 'Selected', role: 'owner', is_active: true },
+                { _id: 'ws-team', name: 'Team', role: 'viewer', is_active: false },
+            ];
+        });
+        await expect(store.listUserWorkspaces('u1', 'ws-team'))
+            .resolves.toEqual([expect.objectContaining({ id: 'ws-team', role: 'viewer', isActive: false })]);
+        await expect(store.listUserWorkspaces('u1', 'ws-absent')).resolves.toEqual([]);
+        queryMock.mockRejectedValue(new Error('Forbidden'));
+        await expect(store.listUserWorkspaces('u1', 'ws-team')).rejects.toThrow('Forbidden');
     });
 
     it('normalizes listUserWorkspaces response fields', async () => {
@@ -533,17 +560,12 @@ describe('ConvexAuthWorkspaceStore', () => {
 
         queryMock
             .mockRejectedValueOnce(createTransientTransportError())
-            .mockResolvedValueOnce({
-                user_id: 'user_test_1',
-                provider: 'clerk',
-                provider_user_id: 'user_test_1',
-            })
-            .mockResolvedValueOnce({ id: 'ws-1', role: 'owner' });
+            .mockResolvedValueOnce({ id: 'ws-1', name: 'Home', role: 'owner', isActive: true });
 
         await expect(
             store.getWorkspaceRole({ userId: 'user_test_1', workspaceId: 'ws-1' })
         ).resolves.toBe('owner');
-        expect(queryMock).toHaveBeenCalledTimes(3);
+        expect(queryMock).toHaveBeenCalledTimes(2);
     });
 
     it('maps exhausted transient transport errors to 503', async () => {

@@ -305,6 +305,7 @@ async function deleteWorkspaceData(ctx: MutationCtx, workspaceId: Id<'workspaces
     await deleteByIndexBatched('workspace_members', 'by_workspace');
     await deleteByIndexBatched('server_version_counter', 'by_workspace');
     await ctx.scheduler.runAfter(0, makeFunctionReference<'mutation'>('sync:purgeSnapshotPages'), { workspace_id: workspaceId });
+    await ctx.scheduler.runAfter(0, makeFunctionReference<'mutation'>('storage:purgeWorkspaceUploads'), { workspace_id: workspaceId });
 }
 
 /**
@@ -368,6 +369,37 @@ export const listMyWorkspaces = query({
             .filter(Boolean);
 
         return workspaces;
+    },
+});
+
+/** Resolves a durable grant against the named workspace and its current membership. */
+export const getUserWorkspace = internalQuery({
+    args: { user_id: v.string(), workspace_id: v.string() },
+    handler: async (ctx, args) => {
+        const identity = await ctx.auth.getUserIdentity();
+        if (!identity || !isTrustedServerIdentity(identity)) throw new Error('Forbidden');
+        const userId = ctx.db.normalizeId('users', args.user_id);
+        const workspaceId = ctx.db.normalizeId('workspaces', args.workspace_id);
+        if (!userId || !workspaceId) return null;
+
+        const provider = inferProviderFromIssuer(identity.issuer);
+        const [user, workspace, account, membership] = await Promise.all([
+            ctx.db.get(userId),
+            ctx.db.get(workspaceId),
+            ctx.db.query('auth_accounts').withIndex('by_user_provider', q =>
+                q.eq('user_id', userId).eq('provider', provider)).first(),
+            ctx.db.query('workspace_members').withIndex('by_workspace_user', q =>
+                q.eq('workspace_id', workspaceId).eq('user_id', userId)).first(),
+        ]);
+        if (!user || !workspace || workspace.deleted || !account || !membership) return null;
+        return {
+            id: workspace._id,
+            name: workspace.name,
+            description: workspace.description ?? null,
+            role: membership.role,
+            createdAt: workspace.created_at,
+            isActive: user.active_workspace_id === workspace._id,
+        };
     },
 });
 
@@ -740,6 +772,7 @@ export const acceptInviteAndProvisionUser = internalMutation({
         name: v.optional(v.string()),
         workspace_id: v.id('workspaces'),
         token_hash: v.string(),
+        personal_workspace: v.optional(v.boolean()),
     },
     handler: async (ctx, args) => {
         const workspace = await ctx.db.get(args.workspace_id);
@@ -786,7 +819,6 @@ export const acceptInviteAndProvisionUser = internalMutation({
                 email,
                 normalized_email: email,
                 display_name: args.name,
-                active_workspace_id: args.workspace_id,
                 created_at: now,
             });
             await ctx.db.insert('auth_accounts', {
@@ -798,6 +830,22 @@ export const acceptInviteAndProvisionUser = internalMutation({
             createdUser = true;
         }
 
+        let personalWorkspace: { workspaceId: Id<'workspaces'>; workspaceName: string } | undefined;
+        if (args.personal_workspace) {
+            const active = authAccount ? (await ctx.db.get(userId))?.active_workspace_id : undefined;
+            const current = active ? await ctx.db.get(active) : null;
+            const membership = current && !current.deleted ? await ctx.db.query('workspace_members')
+                .withIndex('by_workspace_user', q => q.eq('workspace_id', current._id).eq('user_id', userId)).first() : null;
+            if (!membership) {
+                const name = 'My Workspace';
+                const id = await ctx.db.insert('workspaces', { name, owner_user_id: userId, created_at: now });
+                await ctx.db.insert('workspace_members', { workspace_id: id, user_id: userId, role: 'owner', created_at: now });
+                await ctx.db.patch(userId, { active_workspace_id: id });
+                personalWorkspace = { workspaceId: id, workspaceName: name };
+            }
+        } else {
+            await ctx.db.patch(userId, { active_workspace_id: args.workspace_id });
+        }
         const existingMembership = await ctx.db
             .query('workspace_members')
             .withIndex('by_workspace_user', (q) =>
@@ -815,7 +863,6 @@ export const acceptInviteAndProvisionUser = internalMutation({
             });
         }
 
-        await ctx.db.patch(userId, { active_workspace_id: args.workspace_id });
         await ctx.db.patch(validation.invite._id, {
             status: 'accepted',
             accepted_at: now,
@@ -828,6 +875,7 @@ export const acceptInviteAndProvisionUser = internalMutation({
             user_id: userId,
             role: validation.role,
             createdUser,
+            ...(personalWorkspace ? { personalWorkspace } : {}),
         };
     },
 });
