@@ -895,3 +895,7 @@ certify the archive. Hosted replacement remains unqualified until those external
 controls and exact import codecs are demonstrated. See the official
 [import guide](https://docs.convex.dev/database/import-export/import) and
 [CLI reference](https://docs.convex.dev/cli/reference/import).
+
+### Files and Projects folders
+
+On OR3 Chat hosts that support Files and Projects folders, this provider syncs folder names and item locations as ordinary workspace KV records.
