@@ -223,6 +223,25 @@ async function requireWorkspaceMembership(
     return membership;
 }
 
+// The common path needs just the saved workspace and this user's membership.
+// On a stale pointer, retain the oldest live membership in by_user index order.
+async function sessionWorkspace(ctx: QueryCtx | MutationCtx, userId: Id<'users'>, activeId?: Id<'workspaces'>) {
+    if (activeId) {
+        const [workspace, membership] = await Promise.all([
+            ctx.db.get(activeId),
+            ctx.db.query('workspace_members').withIndex('by_workspace_user', q =>
+                q.eq('workspace_id', activeId).eq('user_id', userId)).first(),
+        ]);
+        if (workspace && !workspace.deleted && membership) return { workspace, role: membership.role };
+    }
+    const memberships = ctx.db.query('workspace_members').withIndex('by_user', q => q.eq('user_id', userId));
+    for await (const member of memberships) {
+        const workspace = await ctx.db.get(member.workspace_id);
+        if (workspace && !workspace.deleted) return { workspace, role: member.role };
+    }
+    return null;
+}
+
 /**
  * Internal helper.
  *
@@ -570,91 +589,25 @@ export const ensure = mutation({
 
         const user = await ctx.db.get(userId);
 
-        const memberships = await ctx.db
-            .query('workspace_members')
-            .withIndex('by_user', (q) => q.eq('user_id', userId))
-            .order('asc') // Deterministic: oldest workspace first
-            .collect();
-        const workspaceRows = await Promise.all(
-            memberships.map((membership) => ctx.db.get(membership.workspace_id))
-        );
-        const workspaceMap = new Map(
-            workspaceRows.filter(Boolean).map((workspace) => [workspace!._id, workspace!] as const)
-        );
-        const firstMembership = memberships.find((membership) => {
-            const workspace = workspaceMap.get(membership.workspace_id);
-            return workspace && workspace.deleted !== true;
+        const selected = await sessionWorkspace(ctx, userId, user?.active_workspace_id);
+        if (selected) {
+            const { workspace, role } = selected;
+            if (workspace._id !== user?.active_workspace_id)
+                await ctx.db.patch(userId, { active_workspace_id: workspace._id });
+            return { user_id: userId, id: workspace._id, name: workspace.name ?? 'Personal Workspace',
+                description: workspace.description ?? null, role };
+        }
+
+        const name = 'Personal Workspace';
+        const workspaceId = await ctx.db.insert('workspaces', {
+            name, owner_user_id: userId, created_at: now,
         });
-
-        let workspaceId = user?.active_workspace_id ?? undefined;
-
-        if (workspaceId) {
-            const activeWorkspaceId = workspaceId as Id<'workspaces'>;
-            const activeMembership = await ctx.db
-                .query('workspace_members')
-                .withIndex('by_workspace_user', (q) =>
-                    q.eq('workspace_id', activeWorkspaceId).eq('user_id', userId)
-                )
-                .first();
-            if (
-                !activeMembership
-                || !workspaceMap.has(activeWorkspaceId)
-                || workspaceMap.get(activeWorkspaceId)?.deleted === true
-            ) {
-                workspaceId = undefined;
-            }
-        }
-
-        if (!workspaceId) {
-            if (!firstMembership) {
-                workspaceId = await ctx.db.insert('workspaces', {
-                    name: 'Personal Workspace',
-                    description: undefined,
-                    owner_user_id: userId,
-                    created_at: now,
-                });
-
-                await ctx.db.insert('workspace_members', {
-                    workspace_id: workspaceId,
-                    user_id: userId,
-                    role: 'owner',
-                    created_at: now,
-                });
-
-                await ctx.db.insert('server_version_counter', {
-                    workspace_id: workspaceId,
-                    value: 0,
-                });
-            } else {
-                workspaceId = firstMembership.workspace_id;
-            }
-
-            await ctx.db.patch(userId, { active_workspace_id: workspaceId });
-        }
-
-        if (!workspaceId) {
-            throw new Error('No workspace available');
-        }
-
-        const workspace = await ctx.db.get(workspaceId);
-        const membership = await ctx.db
-            .query('workspace_members')
-            .withIndex('by_workspace_user', (q) =>
-                q.eq('workspace_id', workspaceId).eq('user_id', userId)
-            )
-            .first();
-
-        if (!workspace || workspace.deleted === true || !membership) {
-            throw new Error('No workspace membership found');
-        }
-
-        return {
-            user_id: userId,
-            id: workspaceId,
-            name: workspace?.name ?? 'Personal Workspace',
-            description: workspace?.description ?? null,
-            role: membership.role,
-        };
+        await ctx.db.insert('workspace_members', {
+            workspace_id: workspaceId, user_id: userId, role: 'owner', created_at: now,
+        });
+        await ctx.db.insert('server_version_counter', { workspace_id: workspaceId, value: 0 });
+        await ctx.db.patch(userId, { active_workspace_id: workspaceId });
+        return { user_id: userId, id: workspaceId, name, description: null, role: 'owner' as const };
     },
 });
 
@@ -696,66 +649,11 @@ export const resolveSession = internalQuery({
         const userId = authAccount.user_id;
         const user = await ctx.db.get(userId);
 
-        const memberships = await ctx.db
-            .query('workspace_members')
-            .withIndex('by_user', (q) => q.eq('user_id', userId))
-            .order('asc')
-            .collect();
-        const workspaceRows = await Promise.all(
-            memberships.map((membership) => ctx.db.get(membership.workspace_id))
-        );
-        const workspaceMap = new Map(
-            workspaceRows.filter(Boolean).map((workspace) => [workspace!._id, workspace!] as const)
-        );
-
-        let workspaceId = user?.active_workspace_id ?? undefined;
-
-        if (workspaceId) {
-            const activeWorkspaceId = workspaceId as Id<'workspaces'>;
-            const activeMembership = await ctx.db
-                .query('workspace_members')
-                .withIndex('by_workspace_user', (q) =>
-                    q.eq('workspace_id', activeWorkspaceId).eq('user_id', userId)
-                )
-                .first();
-            if (
-                !activeMembership
-                || !workspaceMap.has(activeWorkspaceId)
-                || workspaceMap.get(activeWorkspaceId)?.deleted === true
-            ) {
-                workspaceId = undefined;
-            }
-        }
-
-        if (!workspaceId) {
-            const firstMembership = memberships.find((membership) => {
-                const workspace = workspaceMap.get(membership.workspace_id);
-                return workspace && workspace.deleted !== true;
-            });
-            workspaceId = firstMembership?.workspace_id;
-        }
-
-        if (!workspaceId) return null;
-
-        const workspace = await ctx.db.get(workspaceId);
-        if (!workspace || workspace.deleted === true) return null;
-
-        const membership = await ctx.db
-            .query('workspace_members')
-            .withIndex('by_workspace_user', (q) =>
-                q.eq('workspace_id', workspaceId).eq('user_id', userId)
-            )
-            .first();
-
-        if (!membership) return null;
-
-        return {
-            user_id: userId,
-            id: workspaceId,
-            name: workspace.name,
-            description: workspace.description ?? null,
-            role: membership.role,
-        };
+        const selected = await sessionWorkspace(ctx, userId, user?.active_workspace_id);
+        if (!selected) return null;
+        const { workspace, role } = selected;
+        return { user_id: userId, id: workspace._id, name: workspace.name,
+            description: workspace.description ?? null, role };
     },
 });
 

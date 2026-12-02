@@ -689,28 +689,17 @@ export const claimNext = internalMutation({
     handler: async (ctx, args) => {
         const now = Date.now();
         const leaseExpiresAt = now + Math.max(1, args.lease_ms);
-        const candidates = await ctx.db
-            .query('background_jobs')
-            .withIndex('by_status', (q) => q.eq('status', 'streaming'))
-            .collect();
-        const job = candidates.find(
-            (candidate) =>
-                candidate.execution !== undefined &&
-                candidate.execution.clientToolCall === undefined &&
-                (candidate.history_phase ?? 'ready') === 'ready' &&
-                (candidate.lease_owner === undefined ||
-                    (candidate.lease_expires_at ?? 0) <= now)
-        );
-        if (!job) return null;
-
-        const { patch, result } = claimJobRecord(
-            job,
-            args.lease_owner,
-            leaseExpiresAt,
-            now
-        );
-        await patchJob(ctx, job._id, patch);
-        return result;
+        const candidates = ctx.db.query('background_jobs')
+            .withIndex('by_status', q => q.eq('status', 'streaming'));
+        for await (const job of candidates) {
+            if (job.execution === undefined || job.execution.clientToolCall !== undefined ||
+                (job.history_phase ?? 'ready') !== 'ready' ||
+                (job.lease_owner !== undefined && (job.lease_expires_at ?? 0) > now)) continue;
+            const { patch, result } = claimJobRecord(job, args.lease_owner, leaseExpiresAt, now);
+            await patchJob(ctx, job._id, patch);
+            return result;
+        }
+        return null;
     },
 });
 
