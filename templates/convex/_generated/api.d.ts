@@ -11,6 +11,7 @@ import type * as storage from '../storage';
 import type * as sync from '../sync';
 import type * as users from '../users';
 import type * as webhooks from '../webhooks';
+import type * as workspaceTemplates from '../workspaceTemplates';
 import type * as workspaces from '../workspaces';
 
 declare const fullApi: ApiFromModules<{
@@ -26,6 +27,7 @@ declare const fullApi: ApiFromModules<{
     users: typeof users;
     webhooks: typeof webhooks;
     workspaces: typeof workspaces;
+    workspaceTemplates: typeof workspaceTemplates;
 }>;
 export declare const api: FilterApi<typeof fullApi, FunctionReference<FunctionType, 'public'>>;
 export declare const internal: FilterApi<typeof fullApi, FunctionReference<FunctionType, 'internal'>>;

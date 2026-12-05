@@ -4,6 +4,7 @@ import { registerAuthWorkspaceStore } from '~~/server/auth/store/registry';
 import { registerSyncGatewayAdapter } from '~~/server/sync/gateway/registry';
 import { registerStorageGatewayAdapter } from '~~/server/storage/gateway/registry';
 import { registerProviderAdminAdapter } from '~~/server/admin/providers/registry';
+import { createWorkspaceTemplateStore } from '../admin/stores/workspace-templates';
 import { registerAdminStoreProvider } from '~~/server/admin/stores/registry';
 import { registerBackgroundJobProvider } from '~~/server/utils/background-jobs/registry';
 import { registerRateLimitProvider } from '~~/server/utils/rate-limit/registry';
@@ -187,9 +188,10 @@ export default defineNitroPlugin(() => {
     registerProviderAdminAdapter(convexSyncAdminAdapter);
     registerProviderAdminAdapter(convexStorageAdminAdapter);
 
-    registerAdminStoreProvider({
+    const adminStores = {
         id: CONVEX_PROVIDER_ID,
         createWorkspaceAccessStore: createConvexWorkspaceAccessStore,
+        createWorkspaceTemplateStore,
         createWorkspaceSettingsStore: createConvexWorkspaceSettingsStore,
         createAdminUserStore: createConvexAdminUserStore,
         getCapabilities: () => ({
@@ -199,7 +201,8 @@ export default defineNitroPlugin(() => {
             supportsWorkspaceManagement: true,
             supportsDeploymentAdminGrants: true,
         }),
-    });
+    };
+    registerAdminStoreProvider(adminStores);
 
     registerBackgroundJobProvider(CONVEX_PROVIDER_ID, convexJobProvider);
     registerRateLimitProvider(CONVEX_PROVIDER_ID, convexRateLimitProvider);

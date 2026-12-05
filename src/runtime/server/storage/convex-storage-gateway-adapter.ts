@@ -1,3 +1,4 @@
+import { templateMedia } from '../admin/stores/workspace-templates';
 /**
  * @module server/storage/gateway/impls/convex-storage-gateway-adapter.ts
  *
@@ -97,6 +98,7 @@ async function getStorageGatewayClient(event: H3Event) {
  * - Maps types between gateway interface and Convex API
  */
 export class ConvexStorageGatewayAdapter implements StorageGatewayAdapter {
+    readonly templateMedia = templateMedia;
     id = 'convex';
     readonly atomicUploadQuota = 'retained-v1' as const;
     deletionCoordination = { version: 1 as const, syncProviderId: 'convex' };

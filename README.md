@@ -899,3 +899,7 @@ controls and exact import codecs are demonstrated. See the official
 ### Files and Projects folders
 
 On OR3 Chat hosts that support Files and Projects folders, this provider syncs folder names and item locations as ordinary workspace KV records.
+
+## Workspace signup templates
+
+The provider stores private template publication and setup records for OR3 workspace signup templates. Deploy the updated Convex scaffold to enable template records and native template image storage.

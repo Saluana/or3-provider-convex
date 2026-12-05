@@ -505,6 +505,11 @@ export default defineSchema({
      *
      * Never add this table to the sync table maps or syncAuthoring.
      */
+    workspace_template_records: defineTable({
+        key: v.string(), part: v.number(), value: v.string(),
+    }).index('by_key_part', ['key', 'part']),
+    workspace_template_media: defineTable({ storageId: v.id('_storage') }),
+
     host_settings: defineTable({
         workspace_id: v.id('workspaces'),
         key: v.string(),
