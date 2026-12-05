@@ -639,7 +639,7 @@ export const ensure = mutation({
         });
         await ctx.db.insert('server_version_counter', { workspace_id: workspaceId, value: 0 });
         await ctx.db.patch(userId, { active_workspace_id: workspaceId });
-        return { user_id: userId, id: workspaceId, name, description: null, role: 'owner' as const };
+        return { user_id: userId, id: workspaceId, name, description: null, role: 'owner' as const, firstWorkspace: !authAccount };
     },
 });
 

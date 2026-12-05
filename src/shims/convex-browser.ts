@@ -3,6 +3,7 @@ export class ConvexHttpClient {
   setAdminAuth(..._args: any[]): void {}
   setAuth(..._args: any[]): void {}
   query(..._args: any[]): Promise<any> { return Promise.resolve({}); }
+  action(..._args: any[]): Promise<any> { return Promise.resolve({}); }
   mutation(..._args: any[]): Promise<any> { return Promise.resolve({}); }
 }
 

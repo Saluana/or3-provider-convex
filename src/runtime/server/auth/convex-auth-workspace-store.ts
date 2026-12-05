@@ -165,7 +165,7 @@ export class ConvexAuthWorkspaceStore implements AuthWorkspaceStore {
         providerUserId: string;
         email?: string;
         displayName?: string;
-    }): Promise<string> {
+    }): Promise<{ userId: string; firstWorkspace?: { workspaceId: string; workspaceName: string } }> {
         const convex = getAdminConvexClient(input.provider, input.providerUserId);
 
         const resolved = await this.runConvexOperation('workspaces.resolveSession', () =>
@@ -174,7 +174,7 @@ export class ConvexAuthWorkspaceStore implements AuthWorkspaceStore {
                 provider_user_id: input.providerUserId,
             })
         );
-        if (resolved?.user_id) return String(resolved.user_id);
+        if (resolved?.user_id) return { userId: String(resolved.user_id) };
 
         if (resolved) {
             const existingAccount = await this.runConvexOperation(
@@ -185,7 +185,7 @@ export class ConvexAuthWorkspaceStore implements AuthWorkspaceStore {
                         provider_user_id: input.providerUserId,
                     })
             );
-            if (existingAccount?.user_id) return String(existingAccount.user_id);
+            if (existingAccount?.user_id) return { userId: String(existingAccount.user_id) };
         }
 
         const ensured = await this.runConvexOperation('workspaces.ensure', () =>
@@ -196,7 +196,10 @@ export class ConvexAuthWorkspaceStore implements AuthWorkspaceStore {
                 name: input.displayName,
             })
         );
-        if (ensured?.user_id) return String(ensured.user_id);
+        if (ensured?.user_id) return {
+            userId: String(ensured.user_id),
+            ...(ensured.firstWorkspace ? { firstWorkspace: { workspaceId: ensured.id, workspaceName: ensured.name } } : {}),
+        };
 
         // Compatibility with older deployed templates whose ensure result did
         // not yet include user_id.
@@ -208,7 +211,7 @@ export class ConvexAuthWorkspaceStore implements AuthWorkspaceStore {
                     provider_user_id: input.providerUserId,
                 })
         );
-        if (createdAccount?.user_id) return String(createdAccount.user_id);
+        if (createdAccount?.user_id) return { userId: String(createdAccount.user_id) };
 
         throw new Error('Convex user provisioning completed without an internal user ID');
     }
@@ -218,13 +221,13 @@ export class ConvexAuthWorkspaceStore implements AuthWorkspaceStore {
         providerUserId: string;
         email?: string;
         displayName?: string;
-    }): Promise<{ userId: string }> {
+    }) {
         const configuredProvider = resolveConvexAuthProvider(input.provider);
         let resolvedProvider = configuredProvider;
-        let userId: string;
+        let account: Awaited<ReturnType<typeof this.ensureUserWithProvider>>;
 
         try {
-            userId = await this.ensureUserWithProvider({
+            account = await this.ensureUserWithProvider({
                 ...input,
                 provider: configuredProvider,
             });
@@ -232,7 +235,7 @@ export class ConvexAuthWorkspaceStore implements AuthWorkspaceStore {
             if (configuredProvider !== 'clerk' && isLegacyClerkOnlyError(error)) {
                 markLegacyClerkOnlyBackend();
                 resolvedProvider = 'clerk';
-                userId = await this.ensureUserWithProvider({
+                account = await this.ensureUserWithProvider({
                     ...input,
                     provider: resolvedProvider,
                 });
@@ -242,11 +245,11 @@ export class ConvexAuthWorkspaceStore implements AuthWorkspaceStore {
         }
 
         this.rememberProviderIdentity({
-            userId,
+            userId: account.userId,
             provider: resolvedProvider,
             providerUserId: input.providerUserId,
         });
-        return { userId };
+        return account;
     }
 
     async getUser(input: {

@@ -24,6 +24,8 @@ export const convexApi = {
     workspaces: createNamespaceProxy('workspaces'),
 } as const;
 
+export const workspaceTemplateApi = createNamespaceProxy('workspaceTemplates');
+
 export const convexInternalApi = {
     admin: createNamespaceProxy('admin'),
     storage: createNamespaceProxy('storage'),
