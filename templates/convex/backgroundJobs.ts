@@ -23,7 +23,7 @@ import { prepareSyncWrite, nextSyncClock } from './syncContract/shared/sync/prep
 
 import { getConvexSize, v, type Value } from 'convex/values';
 import { internalMutation, internalQuery, type MutationCtx, type QueryCtx } from './_generated/server';
-import type { Id } from './_generated/dataModel';
+import type { Doc, Id } from './_generated/dataModel';
 import { readRequestUsage } from './requestUsage';
 
 // ============================================================
@@ -59,6 +59,9 @@ function claimJobRecord(
     now: number
 ) {
     const execution = (job.execution ?? {}) as {
+        modelDispatch?: string;
+        cancellationRequestedAt?: number;
+        history?: unknown;
         contentBase?: unknown;
         reasoningBase?: unknown;
         normalizedToolState?: { requestUsage?: unknown };
@@ -70,8 +73,9 @@ function claimJobRecord(
             ? execution.reasoningBase
             : '';
     const attempts = ((job.attempts as number | undefined) ?? 0) + 1;
-    // A retry replays the checkpoint, not the discarded partial attempt.
-    const usage = readRequestUsage(attempts > 1
+    const reset = attempts > 1 && execution.cancellationRequestedAt === undefined &&
+        (execution.modelDispatch === 'ready' || (!execution.history && !execution.modelDispatch));
+    const usage = readRequestUsage(reset
         ? execution.normalizedToolState?.requestUsage
         : job.usage);
     const patch: Record<string, unknown> = {
@@ -79,7 +83,7 @@ function claimJobRecord(
         lease_expires_at: leaseExpiresAt,
         last_activity_at: now,
         attempts,
-        ...(attempts > 1
+        ...(reset
             ? {
                   content: contentBase,
                   reasoning: reasoningBase,
@@ -96,10 +100,10 @@ function claimJobRecord(
         model: job.model,
         kind: job.kind,
         status: job.status,
-        content: attempts > 1 ? contentBase : job.content,
+        content: reset ? contentBase : job.content,
         usage,
         reasoning:
-            attempts > 1
+            reset
                 ? reasoningBase
                 : typeof job.reasoning === 'string'
                   ? job.reasoning
@@ -107,7 +111,7 @@ function claimJobRecord(
         generationId: job.generation_id,
         historyPhase: job.history_phase,
         syncProviderId: job.sync_provider_id,
-        chunksReceived: attempts > 1 ? 0 : job.chunks_received,
+        chunksReceived: reset ? 0 : job.chunks_received,
         startedAt: job.started_at,
         lastActivityAt: now,
         completedAt: job.completed_at,
@@ -154,6 +158,7 @@ export const create = internalMutation({
         initial_reasoning: v.optional(v.string()),
         max_concurrent_jobs: v.number(),
         max_concurrent_jobs_per_user: v.number(),
+        max_concurrent_jobs_per_workspace: v.optional(v.number()),
     },
     handler: async (ctx, args) => {
         if (args.idempotency_key) {
@@ -242,25 +247,23 @@ export const create = internalMutation({
         const parked = recoverable.filter(
             (job) => Boolean(job.execution?.clientToolCall)
         );
+        if (runnable.filter(job => job.execution?.workspaceId === args.execution?.workspaceId).length >=
+            (args.max_concurrent_jobs_per_workspace ?? args.max_concurrent_jobs)) return { kind: 'capacity' as const };
         if (runnable.length >= args.max_concurrent_jobs) {
-            throw new Error(
-                `Max concurrent background jobs reached (${args.max_concurrent_jobs})`
-            );
+            return { kind: 'capacity' as const };
         }
         const activeForUser = runnable.filter(
             (job) => job.user_id === args.user_id
         ).length;
         if (activeForUser >= args.max_concurrent_jobs_per_user) {
-            throw new Error(
-                `Max concurrent background jobs per user reached (${args.max_concurrent_jobs_per_user})`
-            );
+            return { kind: 'capacity' as const };
         }
         if (
             parked.length >= args.max_concurrent_jobs ||
             parked.filter((job) => job.user_id === args.user_id).length >=
                 args.max_concurrent_jobs_per_user
         ) {
-            throw new Error('Maximum pending browser tool handoffs reached');
+            return { kind: 'capacity' as const };
         }
 
         const now = Date.now();
@@ -356,18 +359,7 @@ export const requestAdmissionCancel = internalMutation({
             return { aborted: false, pending: true };
         }
         if (job.status === 'streaming') {
-            await patchJob(ctx, job._id, {
-                status: 'aborted',
-                error: 'Cancelled by user',
-                completed_at: now,
-                lease_owner: undefined,
-                lease_expires_at: undefined,
-                history_phase:
-                    job.generation_id !== undefined &&
-                    (job.history_phase ?? 'ready') === 'ready'
-                        ? 'finalization_pending'
-                        : job.history_phase,
-            });
+            await stopStreamingJob(ctx, job);
             return { aborted: true, jobId: job._id, pending: false };
         }
         return { aborted: false, jobId: job._id, pending: false };
@@ -597,7 +589,7 @@ export const saveTerminalSnapshot = internalMutation({
     },
     handler: async (ctx, args) => {
         const job = await ctx.db.get(args.job_id);
-        if (!job || job.status !== 'streaming') return false;
+        if (!job || job.status !== 'streaming' || (job.execution?.cancellationRequestedAt !== undefined && args.status !== 'aborted')) return false;
         if (
             (job.lease_owner !== undefined || args.lease_owner !== undefined) &&
             (job.lease_owner !== args.lease_owner ||
@@ -648,27 +640,59 @@ export const setHistoryPhase = internalMutation({
     },
 });
 
+const claimLimits = v.optional(v.object({ total: v.number(), user: v.number(), workspace: v.number() }));
+type SlotLimits = { total: number; user: number; workspace: number };
+
+function hasLiveLease(job: Doc<'background_jobs'>, now: number) {
+    return job.lease_owner !== undefined && (job.lease_expires_at ?? 0) > now;
+}
+
+function canClaim(job: Doc<'background_jobs'>, now: number) {
+    return job.status === 'streaming' && job.kind !== 'workflow' && job.execution !== undefined &&
+        job.execution.clientToolCall === undefined && (job.history_phase ?? 'ready') === 'ready' &&
+        !hasLiveLease(job, now);
+}
+
+async function readWorkerSlots(ctx: MutationCtx, now: number, candidates?: Doc<'background_jobs'>[]) {
+    const jobs = ctx.db.query('background_jobs').withIndex('by_status', q => q.eq('status', 'streaming'));
+    let total = 0;
+    const byUser = new Map<string, number>();
+    const byWorkspace = new Map<string | undefined, number>();
+    for await (const job of jobs) {
+        if (job.execution?.clientToolCall !== undefined) continue;
+        if (job.kind !== 'workflow' && !hasLiveLease(job, now)) {
+            if (candidates && canClaim(job, now)) candidates.push(job);
+            continue;
+        }
+        total++;
+        const workspace = job.execution?.workspaceId;
+        byUser.set(job.user_id, (byUser.get(job.user_id) ?? 0) + 1);
+        byWorkspace.set(workspace, (byWorkspace.get(workspace) ?? 0) + 1);
+    }
+    return { total, byUser, byWorkspace };
+}
+
+function hasWorkerSlot(job: Doc<'background_jobs'>, slots: Awaited<ReturnType<typeof readWorkerSlots>>, limits?: SlotLimits) {
+    return !limits || job.execution?.cancellationRequestedAt !== undefined || (
+        slots.total < limits.total &&
+        (slots.byUser.get(job.user_id) ?? 0) < limits.user &&
+        (slots.byWorkspace.get(job.execution?.workspaceId) ?? 0) < limits.workspace
+    );
+}
+
 export const claim = internalMutation({
     args: {
         job_id: v.id('background_jobs'),
         lease_owner: v.string(),
-        lease_ms: v.number(),
+        lease_ms: v.number(), limits: claimLimits,
     },
     handler: async (ctx, args) => {
         const now = Date.now();
         const leaseExpiresAt = now + Math.max(1, args.lease_ms);
         const job = await ctx.db.get(args.job_id);
-        if (
-            !job ||
-            job.status !== 'streaming' ||
-            job.execution === undefined ||
-            job.execution.clientToolCall !== undefined ||
-            (job.history_phase ?? 'ready') !== 'ready' ||
-            (job.lease_owner !== undefined &&
-                (job.lease_expires_at ?? 0) > now)
-        ) {
-            return null;
-        }
+        if (!job || !canClaim(job, now)) return null;
+        if (args.limits && job.execution?.cancellationRequestedAt === undefined &&
+            !hasWorkerSlot(job, await readWorkerSlots(ctx, now), args.limits)) return null;
         const { patch, result } = claimJobRecord(
             job,
             args.lease_owner,
@@ -684,22 +708,18 @@ export const claim = internalMutation({
 export const claimNext = internalMutation({
     args: {
         lease_owner: v.string(),
-        lease_ms: v.number(),
+        lease_ms: v.number(), limits: claimLimits,
     },
     handler: async (ctx, args) => {
         const now = Date.now();
         const leaseExpiresAt = now + Math.max(1, args.lease_ms);
-        const candidates = ctx.db.query('background_jobs')
-            .withIndex('by_status', q => q.eq('status', 'streaming'));
-        for await (const job of candidates) {
-            if (job.execution === undefined || job.execution.clientToolCall !== undefined ||
-                (job.history_phase ?? 'ready') !== 'ready' ||
-                (job.lease_owner !== undefined && (job.lease_expires_at ?? 0) > now)) continue;
-            const { patch, result } = claimJobRecord(job, args.lease_owner, leaseExpiresAt, now);
-            await patchJob(ctx, job._id, patch);
-            return result;
-        }
-        return null;
+        const candidates: Doc<'background_jobs'>[] = [];
+        const slots = await readWorkerSlots(ctx, now, candidates);
+        const job = candidates.find(candidate => hasWorkerSlot(candidate, slots, args.limits));
+        if (!job) return null;
+        const { patch, result } = claimJobRecord(job, args.lease_owner, leaseExpiresAt, now);
+        await patchJob(ctx, job._id, patch);
+        return result;
     },
 });
 
@@ -740,7 +760,7 @@ export const updateExecution = internalMutation({
         const job = await ctx.db.get(args.job_id);
         if (
             !job ||
-            job.status !== 'streaming' ||
+            job.status !== 'streaming' || job.execution?.cancellationRequestedAt !== undefined ||
             job.lease_owner !== args.lease_owner ||
             (job.lease_expires_at ?? 0) <= Date.now()
         ) {
@@ -863,6 +883,21 @@ export const settleClientTool = internalMutation({
  * Behavior:
  * - Returns `false` when the job is missing, not owned, or not streaming.
  */
+async function stopStreamingJob(ctx: MutationCtx, job: Doc<'background_jobs'>) {
+    const now = Date.now();
+    if (job.kind !== 'workflow' && job.execution && !job.execution.clientToolCall &&
+        job.lease_owner && (job.lease_expires_at ?? 0) > now) {
+        await patchJob(ctx, job._id, { execution: { ...job.execution,
+            cancellationRequestedAt: job.execution.cancellationRequestedAt ?? now } });
+        return;
+    }
+    await patchJob(ctx, job._id, {
+        status: 'aborted', completed_at: now, last_activity_at: now, lease_owner: undefined, lease_expires_at: undefined,
+        history_phase: job.generation_id !== undefined && (job.history_phase ?? 'ready') === 'ready'
+            ? 'finalization_pending' : job.history_phase,
+    });
+}
+
 export const abort = internalMutation({
     args: {
         job_id: v.id('background_jobs'),
@@ -881,17 +916,7 @@ export const abort = internalMutation({
             return false;
         }
 
-        await patchJob(ctx, args.job_id, {
-            status: 'aborted',
-            completed_at: Date.now(),
-            last_activity_at: Date.now(),
-            history_phase:
-                job.generation_id !== undefined &&
-                (job.history_phase ?? 'ready') === 'ready'
-                    ? 'finalization_pending'
-                    : job.history_phase,
-        });
-
+        await stopStreamingJob(ctx, job);
         return true;
     },
 });
@@ -911,7 +936,7 @@ export const checkAborted = internalQuery({
     },
     handler: async (ctx, args) => {
         const control = await readJobControl(ctx, args.job_id);
-        return !control || control.status === 'aborted';
+        return !control || control.status === 'aborted' || control.cancel_requested === true;
     },
 });
 
@@ -1094,7 +1119,7 @@ async function readJobControl(ctx: QueryCtx | MutationCtx, jobId: Id<'background
     // Existing in-flight jobs finish normally across a scaffold upgrade.
     const job = await ctx.db.get(jobId);
     return job ? { user_id: job.user_id, status: job.status, attempts: job.attempts ?? 0,
-        lease_owner: job.lease_owner, workspace_id: job.execution?.workspaceId, revision: undefined } : null;
+        lease_owner: job.lease_owner, workspace_id: job.execution?.workspaceId, cancel_requested: !!job.execution?.cancellationRequestedAt, revision: undefined } : null;
 }
 
 /** Small monotonic revision lets remote viewers skip unchanged large snapshots.
@@ -1111,7 +1136,7 @@ async function patchJob(ctx: MutationCtx, jobId: Id<'background_jobs'>, patch: R
         ...('status' in patch ? { status: patch.status } : {}),
         ...('attempts' in patch ? { attempts: patch.attempts } : {}),
         ...('lease_owner' in patch ? { lease_owner: patch.lease_owner } : {}),
-        ...('execution' in patch ? { workspace_id: patch.execution?.workspaceId } : {}),
+        ...('execution' in patch ? { workspace_id: patch.execution?.workspaceId, cancel_requested: !!patch.execution?.cancellationRequestedAt } : {}),
     });
 }
 

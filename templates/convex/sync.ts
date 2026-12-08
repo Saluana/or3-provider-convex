@@ -1557,8 +1557,9 @@ async function applyPush(ctx: MutationCtx, args: Infer<typeof pushArgumentValida
 async function requireCanonicalGenerationActor(
     ctx: MutationCtx | QueryCtx,
     workspaceId: Id<'workspaces'>,
-    actorUserId: Id<'users'>
-): Promise<void> {
+    actorUserId: Id<'users'>,
+    roles = SYNC_WRITE_ROLES,
+) {
     const workspace = await ctx.db.get(workspaceId);
     if (!workspace || workspace.deleted === true) throw new ConvexError({ code: 'FORBIDDEN', message: 'Forbidden' });
     const membership = await ctx.db
@@ -1567,9 +1568,10 @@ async function requireCanonicalGenerationActor(
             q.eq('workspace_id', workspaceId).eq('user_id', actorUserId)
         )
         .first();
-    if (!membership || !SYNC_WRITE_ROLES.has(membership.role)) {
+    if (!membership || !roles.has(membership.role)) {
         throw new ConvexError({ code: 'FORBIDDEN', message: 'Forbidden background history actor' });
     }
+    return membership.role;
 }
 
 /** Internal service read: current membership, materialized rows, one snapshot. */
@@ -1766,9 +1768,28 @@ export const readChatToolResult = internalQuery({
     },
 });
 
+/** Recover an actor's settled admission without reading its canonical message. */
+export const hasSettledChatGeneration = internalQuery({
+    args: { workspace_id: v.id('workspaces'), actor_user_id: v.id('users'), generation_id: v.string(),
+        lookup_key: v.string(), fingerprint: v.optional(v.string()) },
+    handler: async (ctx, args) => {
+        const role = await requireCanonicalGenerationActor(ctx, args.workspace_id, args.actor_user_id, SYNC_READ_ROLES);
+        const admission = await generationReceipt(ctx, args.workspace_id, args.generation_id, 'admission');
+        if (!admission) return false;
+        const matchesActor = admission.admission_lookup_key === args.lookup_key;
+        const legacyWriteReplay = !admission.admission_lookup_key && !!args.fingerprint && SYNC_WRITE_ROLES.has(role);
+        if ((!matchesActor && !legacyWriteReplay) ||
+            !await generationReceipt(ctx, args.workspace_id, args.generation_id, 'finalization')) return false;
+        if (args.fingerprint && args.fingerprint !== admission.fingerprint)
+            throw new ConvexError({ code: 'CONFLICT', message: 'Conflicting background admission replay' });
+        return true;
+    },
+});
+
 /** Atomically admits the rows a background generation owns before execution. */
 export const admitChatGeneration = internalMutation({
     args: {
+        lookup_key: v.optional(v.string()),
         workspace_id: v.id('workspaces'),
         actor_user_id: v.id('users'),
         generation_id: v.string(),
@@ -1797,11 +1818,12 @@ export const admitChatGeneration = internalMutation({
             'admission'
         );
         if (receipt) {
-            if (receipt.fingerprint !== args.fingerprint) {
+            if (receipt.fingerprint !== args.fingerprint || (receipt.admission_lookup_key && args.lookup_key !== receipt.admission_lookup_key)) {
                 throw new ConvexError({ code: 'CONFLICT', message: 'Conflicting background admission replay' });
             }
             return {
                 status: 'admitted' as const,
+                ...(await generationReceipt(ctx, args.workspace_id, args.generation_id, 'finalization') ? { settled: true as const } : {}),
                 replayed: true,
                 serverVersion: receipt.server_version ?? 0,
             };
@@ -1921,6 +1943,7 @@ export const admitChatGeneration = internalMutation({
             workspace_id: args.workspace_id,
             generation_id: args.generation_id,
             stage: 'admission',
+            admission_lookup_key: args.lookup_key,
             fingerprint: args.fingerprint,
             outcome: 'admitted',
             server_version: serverVersion,

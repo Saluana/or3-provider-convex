@@ -395,6 +395,33 @@ function finalizationInput(usage: unknown = measuredUsage()) {
 }
 
 describe("Convex background request usage persistence", () => {
+  it("lets a current viewer recover only their own settled admission receipt", async () => {
+    const fixture = createFixture("editor");
+    fixture.tables.messages[0]!.data = { generation_id: "generation-1" };
+    const route = async (reference: any, args: any) => {
+      const [, name] = getFunctionName(reference).split(":");
+      return await (syncFunctions[name!] as RegisteredFunction)._handler(fixture.ctx, structuredClone(args));
+    };
+    localTransport.query.mockImplementation(route);
+    localTransport.mutation.mockImplementation(route);
+    const adapter = new ConvexSyncGatewayAdapter();
+    const actor = { userId: "user-1", workspaceId: "ws-1" };
+    const admission = { version: 1 as const, kind: "continuation" as const,
+      admissionId: "admission", generationId: "generation-1", expectedAssistant: { clock: 1 },
+      workspaceId: "ws-1", threadId: "thread-a", messageId: "message-1",
+      assistantMessage: { id: "message-1", index: 1, order_key: "b", deleted: false, created_at: 1, updated_at: 1,
+        clock: 2, pending: true, thread_id: "thread-a", role: "assistant" as const, data: { generation_id: "generation-1" } } };
+    await adapter.admitChatGeneration(actor, admission);
+    await adapter.finalizeChatGeneration(actor, { admission, snapshot: { status: "complete", content: "answer", reasoning: "", completedAt: 2000 } });
+    fixture.tables.workspace_members[0]!.role = "viewer";
+    const other = { ...actor, userId: "user-2" };
+    fixture.tables.workspace_members.push({ _id: "member-2", workspace_id: "ws-1", user_id: other.userId, role: "viewer" });
+    await expect(adapter.hasSettledChatGeneration(actor, admission)).resolves.toBe(true);
+    await expect(adapter.hasSettledChatGeneration(other, admission)).resolves.toBe(false);
+    fixture.tables.workspace_members.shift();
+    await expect(adapter.hasSettledChatGeneration(actor, admission)).rejects.toMatchObject({ code: "FORBIDDEN" });
+  });
+
   // Retention must authorize the live generation, refuse deleted/corrupt chunks,
   // and replay without allocating versions; synced references must stay readable.
   it("retains ordinary tool results through the real adapter, template and second-client pull", async () => {

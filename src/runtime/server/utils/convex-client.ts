@@ -34,8 +34,8 @@ let client: ConvexHttpClient | null = null;
  *
  * @throws Error when the Convex URL is not configured.
  */
-export function getConvexClient() {
-    if (client) return client;
+export function getConvexClient(signal?: AbortSignal) {
+    if (!signal && client) return client;
 
     const runtimeConfig = useRuntimeConfig();
     const url = runtimeConfig.sync.convexUrl;
@@ -48,15 +48,17 @@ export function getConvexClient() {
         throw new Error('Convex admin key not configured');
     }
 
-    client = new ConvexHttpClient(url);
+    const scoped = new ConvexHttpClient(url, signal ? { fetch: (input, init) =>
+        fetch(input, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal }) } : undefined);
     const issuer = 'https://or3.ai/internal';
     const subject = 'or3-auxiliary-persistence';
-    client.setAdminAuth(adminKey, {
+    scoped.setAdminAuth(adminKey, {
         subject,
         issuer,
         tokenIdentifier: `${issuer}|${subject}`,
     });
-    return client;
+    if (!signal) client = scoped;
+    return scoped;
 }
 
 /**

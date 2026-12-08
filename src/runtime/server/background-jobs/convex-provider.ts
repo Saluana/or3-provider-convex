@@ -39,6 +39,17 @@ function getClient() {
     return getConvexClient();
 }
 
+// Older hosts supply only the global and per-user limits.
+function slotConfig(): ReturnType<typeof getJobConfig> & { maxConcurrentJobsPerWorkspace?: number } {
+    return getJobConfig();
+}
+
+function workerSlotLimits() {
+    const config = slotConfig();
+    return { total: config.maxConcurrentJobs, user: config.maxConcurrentJobsPerUser,
+        workspace: config.maxConcurrentJobsPerWorkspace ?? config.maxConcurrentJobs };
+}
+
 function toBackgroundJob(job: any): BackgroundJob {
     return {
         id: job.id as string,
@@ -88,7 +99,7 @@ export const convexJobProvider: BackgroundJobProvider = {
 
     async createJob(params: CreateJobParams): Promise<string> {
         const client = getClient();
-        const config = getJobConfig();
+        const config = slotConfig();
 
         const result = await client.mutation(internalApi.backgroundJobs.create, {
             user_id: params.userId,
@@ -107,8 +118,11 @@ export const convexJobProvider: BackgroundJobProvider = {
             initial_reasoning: params.initialReasoning,
             max_concurrent_jobs: config.maxConcurrentJobs,
             max_concurrent_jobs_per_user: config.maxConcurrentJobsPerUser,
+            max_concurrent_jobs_per_workspace: config.maxConcurrentJobsPerWorkspace,
         });
 
+        if (result && typeof result === 'object' && (result as { kind?: string }).kind === 'capacity')
+            throw Object.assign(new Error('Max concurrent background jobs reached'), { name: 'BackgroundCapacityError' });
         if (
             result &&
             typeof result === 'object' &&
@@ -126,8 +140,8 @@ export const convexJobProvider: BackgroundJobProvider = {
             : String((result as { jobId: string }).jobId);
     },
 
-    async getJob(jobId: string, userId: string): Promise<BackgroundJob | null> {
-        const client = getClient();
+    async getJob(jobId: string, userId: string, signal?: AbortSignal): Promise<BackgroundJob | null> {
+        const client = getConvexClient(signal);
         const job = await client.query(internalApi.backgroundJobs.get, {
             job_id: jobId as Id<'background_jobs'>,
             user_id: userId,
@@ -154,8 +168,8 @@ export const convexJobProvider: BackgroundJobProvider = {
 
     progressWritesCheckAbort: true,
 
-    async getJobControl(jobId: string, userId: string) {
-        return getClient().query(internalApi.backgroundJobs.getControl, { job_id: jobId as Id<'background_jobs'>, user_id: userId });
+    async getJobControl(jobId: string, userId: string, signal?: AbortSignal) {
+        return getConvexClient(signal).query(internalApi.backgroundJobs.getControl, { job_id: jobId as Id<'background_jobs'>, user_id: userId });
     },
 
     async updateJob(jobId: string, update: JobUpdate): Promise<void> {
@@ -306,6 +320,7 @@ export const convexJobProvider: BackgroundJobProvider = {
         const job = await client.mutation(internalApi.backgroundJobs.claim, {
             job_id: jobId as Id<'background_jobs'>,
             lease_owner: leaseOwner,
+            limits: workerSlotLimits(),
             lease_ms: Math.max(1, leaseExpiresAt - now),
         });
         return job ? toBackgroundJob(job) : null;
@@ -315,6 +330,7 @@ export const convexJobProvider: BackgroundJobProvider = {
         const client = getClient();
         const job = await client.mutation(internalApi.backgroundJobs.claimNext, {
             lease_owner: leaseOwner,
+            limits: workerSlotLimits(),
             lease_ms: Math.max(1, leaseExpiresAt - now),
         });
         return job ? toBackgroundJob(job) : null;
