@@ -236,6 +236,16 @@ describe('ConvexSyncGatewayAdapter', () => {
         });
     });
 
+    it('maps an unavailable snapshot to 410 without retrying or hiding the backend code', async () => {
+        const adapter = new ConvexSyncGatewayAdapter();
+        const data = { code: 'OR3_SYNC_SNAPSHOT_UNAVAILABLE', statusCode: 410 };
+        mutationMock.mockRejectedValueOnce(Object.assign(new Error('snapshot unavailable'), { data }));
+        await expect(adapter.snapshot(makeEvent(), {
+            scope: { workspaceId: 'ws-1' }, historyIncarnation: 'fixture-history', pageSize: 1, pageToken: 'saved',
+        })).rejects.toMatchObject({ statusCode: 410, statusMessage: data.code, data });
+        expect(mutationMock).toHaveBeenCalledTimes(1);
+    });
+
     it('maps bounded canonical storage pages through the Convex query', async () => {
         queryMock.mockResolvedValue({
             items: [{ kind: 'metadata', hash: 'abc', sizeBytes: 12, updatedAt: 1 }],
@@ -392,6 +402,26 @@ describe('ConvexSyncGatewayAdapter', () => {
             outputs.push({ pulled, tuples });
         }
         expect(outputs[0]).toEqual(outputs[1]);
+        // Direct and gateway transports must distinguish permanent expiry from an outage.
+        const recipe = { scope, historyIncarnation, tables: ['kv'], pageSize: 1 };
+        const parked = await direct.snapshot!(recipe);
+        expect(parked.nextPageToken).toBeTruthy();
+        const continuation = { ...recipe, pageToken: parked.nextPageToken! };
+        const reopenedClient = new ConvexHttpClient(fixture.url, { logger: false });
+        (reopenedClient as any).setAdminAuth(fixture.adminKey, {
+            subject: fixture.workspace + 'a', issuer: 'https://clerk.example.test', tokenIdentifier: 'qualification-reopened',
+        });
+        const reopened = createConvexSyncProvider({ mutation: (reference: string, args: any) =>
+            reopenedClient.mutation(reference.replace('sync.', 'sync:') as any, args),
+        } as any);
+        const resumed = await reopened.snapshot!(continuation);
+        expect(resumed).toMatchObject({ snapshotId: parked.snapshotId, highWatermark: parked.highWatermark });
+        expect(await gateway.snapshot(makeEvent(), continuation)).toEqual(resumed);
+        await client.mutation('syncProbe:patch' as any, { id: parked.snapshotId, value: { expires_at: 0 } });
+        const unavailable = { code: 'OR3_SYNC_SNAPSHOT_UNAVAILABLE', statusCode: 410 };
+        await expect(reopened.snapshot!(continuation)).rejects.toMatchObject({ data: unavailable });
+        await expect(gateway.snapshot(makeEvent(), continuation)).rejects.toMatchObject({ statusCode: 410, data: unavailable });
+
         const original = await client.query('syncProbe:read' as any, { workspace: fixture.workspace });
         await client.mutation('syncProbe:patch' as any, { id: original.change_log[0]._id, value: { op_id: 'invalid-legacy' } });
         const directPage = await direct.pull({ scope, historyIncarnation, cursor: 5, limit: 300 });

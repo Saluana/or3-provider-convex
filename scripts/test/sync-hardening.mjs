@@ -117,6 +117,7 @@ await writeFile(envPath, 'CONVEX_SELF_HOSTED_URL=' + url + '\nCONVEX_SELF_HOSTED
 const env = { ...process.env, CI: 'true', CONVEX_DEPLOY_KEY: '', CONVEX_DEPLOYMENT: '', CONVEX_SELF_HOSTED_URL: url, CONVEX_SELF_HOSTED_ADMIN_KEY: adminKey };
 const client = new ConvexHttpClient(url, { logger: false }); client.setAdminAuth(adminKey);
 const invoke = (fixture, name, input = {}, extra = {}) => client.mutation(anyApi.syncProbe.invoke, { workspace: fixture.workspace, name, input, ...extra }, { skipQueue: true });
+const snapshotUnavailable = error => error?.data?.code === 'OR3_SYNC_SNAPSHOT_UNAVAILABLE' && error?.data?.statusCode === 410;
 const read = (fixture) => client.query(anyApi.syncProbe.read, { workspace: fixture.workspace });
 const op = (overrides = {}) => ({ op_id: crypto.randomUUID(), table_name: 'kv', operation: 'put', pk: 'a', payload: { id: 'a', name: 'setting', deleted: false, created_at: 1, updated_at: 2, clock: 6 }, clock: 6, hlc: '6:0:dev', device_id: 'device', ...overrides });
 let backend;
@@ -412,8 +413,15 @@ try {
   assert.equal(second.items[0].pk,'z');
   for(const id of ['b','z']){const result=await invoke(f,'push',{ops:[op({pk:id,payload:{id,name:'setting',value:'x'.repeat(240*1024),deleted:false,clock:6,created_at:1,updated_at:2}})]});assert.equal(result.results[0].success,true,JSON.stringify(result));}
   assert.deepEqual(await invoke(f,'snapshot',request),second);
-  await assert.rejects(invoke(f,'snapshot',request,{actor:'b'}),/unavailable/);
-  await writeFile(join(evidence,'snapshot-retry.json'),JSON.stringify({first,second,retry:await invoke(f,'snapshot',request)}));
+  await assert.rejects(invoke(f,'snapshot',request,{actor:'b'}),snapshotUnavailable);
+  const another=await client.mutation(anyApi.syncProbe.seed,{});
+  await assert.rejects(invoke(another,'snapshot',request),snapshotUnavailable);
+  const reopened=new ConvexHttpClient(url,{logger:false});reopened.setAdminAuth(adminKey);
+  const resumed=await reopened.mutation(anyApi.syncProbe.invoke,{workspace:f.workspace,name:'snapshot',input:request},{skipQueue:true});
+  assert.deepEqual(resumed,second);
+  await client.mutation(anyApi.syncProbe.patch,{id:first.snapshotId,value:{expires_at:0}});
+  await assert.rejects(invoke(f,'snapshot',request),snapshotUnavailable);
+  await writeFile(join(evidence,'snapshot-retry.json'),JSON.stringify({first,second,retry:resumed}));
  });
  await check('70 large KV rows pull, snapshot and combined GC advance below transaction limits', async () => {
   const f=await client.mutation(anyApi.syncProbe.seed,{});
@@ -631,7 +639,7 @@ try {
   const state=await read(f);for(const session of [...state.sync_snapshot_sessions,...state.sync_snapshot_pages])await client.mutation(anyApi.syncProbe.patch,{id:session._id,value:{expires_at:old}});
   await invoke(f,'runWorkspaceGc',{retention_seconds:3600,batch_size:20});
   const after=await read(f);assert.equal(after.sync_snapshot_sessions.length,0);assert.equal(after.sync_record_versions.length,0);assert.equal(after.sync_snapshot_pages.length,0);
-  await assert.rejects(invoke(f,'snapshot',{tables:['kv'],page_size:1,page_token:first.nextPageToken}),/unavailable/);
+  await assert.rejects(invoke(f,'snapshot',{tables:['kv'],page_size:1,page_token:first.nextPageToken}),snapshotUnavailable);
  });
  await check('large GC backlog yields between bounded workspace transactions', async () => {
   const f=await client.mutation(anyApi.syncProbe.seed,{});await client.mutation(anyApi.syncProbe.seedExpiredSessions,{workspace:f.workspace});
