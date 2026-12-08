@@ -2318,28 +2318,17 @@ async function captureSnapshot(ctx: MutationCtx, args: {
     if (args.page_token) {
         const cursor = decodeSnapshotCursor(args.page_token);
         if (cursor.historyIncarnation !== historyIncarnation) changedHistory(historyIncarnation);
-        let session: {
-            workspace_id: Id<'workspaces'>;
-            user_id: string;
-            high_watermark: number;
-            tables: string[];
-            retained_files?: boolean;
-            expires_at: number;
-        } | null = null;
-        try {
-            session = await ctx.db.get(
-                cursor.snapshotId as Id<'sync_snapshot_sessions'>
-            );
-        } catch {
-            throw new Error('Snapshot session is unavailable');
-        }
+        // Treat a bad ID, missing row, expired session and foreign session
+        // alike. Transport/database exceptions must not be mistaken for expiry.
+        const sessionId = ctx.db.normalizeId('sync_snapshot_sessions', cursor.snapshotId);
+        const session = sessionId ? await ctx.db.get(sessionId) : null;
         if (
             !session ||
             String(session.workspace_id) !== String(args.workspace_id) ||
             session.user_id !== callerUserId ||
             session.expires_at <= now
         ) {
-            throw new Error('Snapshot session is unavailable');
+            throw new ConvexError({ code: 'OR3_SYNC_SNAPSHOT_UNAVAILABLE', statusCode: 410 });
         }
         if (JSON.stringify(session.tables) !== JSON.stringify(tables)) {
             throw new Error('Snapshot page token does not match the requested tables');

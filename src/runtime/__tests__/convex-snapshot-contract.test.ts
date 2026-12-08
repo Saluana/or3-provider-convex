@@ -312,6 +312,7 @@ function createFixture(role: "viewer" | "editor" = "viewer") {
   const takeCounts: number[] = [];
   let inserted = 0;
   const db = {
+    normalizeId: (table: string, id: string) => id.startsWith(`${table}-`) ? id : null,
     query: (table: string) => new MemoryQuery(tables[table] ?? [], takeCounts),
     insert: async (table: string, value: Record<string, unknown>) => {
       inserted += 1;
@@ -1668,7 +1669,43 @@ describe("Convex materialized snapshot contract", () => {
         page_size: 1,
         page_token: first.nextPageToken,
       }),
-    ).rejects.toThrow("unavailable");
+    ).rejects.toMatchObject({ data: { code: "OR3_SYNC_SNAPSHOT_UNAVAILABLE", statusCode: 410 } });
+  });
+
+  it("resumes with a fresh request and reports expired or removed sessions the same way", async () => {
+    const fixture = createFixture();
+    const snapshot = (syncFunctions.snapshot as RegisteredFunction)._handler;
+    const request = { workspace_id: "ws-1", page_size: 1, tables: ["threads"] };
+    const first = await snapshot(fixture.ctx, request);
+    expect(first.nextPageToken).toBeTruthy();
+    const continuation = { ...request, page_token: first.nextPageToken };
+    const resumed = await snapshot({ ...fixture.ctx, auth: { ...fixture.ctx.auth } }, continuation);
+    expect(resumed).toMatchObject({
+      snapshotId: first.snapshotId, highWatermark: first.highWatermark, items: [{ pk: "thread-b" }],
+    });
+    const unavailable = { data: { code: "OR3_SYNC_SNAPSHOT_UNAVAILABLE", statusCode: 410 } };
+    // Reject even a cached page after expiry.
+    await fixture.ctx.db.patch(first.snapshotId, { expires_at: 0 });
+    await expect(snapshot(fixture.ctx, continuation)).rejects.toMatchObject(unavailable);
+    await fixture.ctx.db.delete(first.snapshotId);
+    await expect(snapshot(fixture.ctx, continuation)).rejects.toMatchObject(unavailable);
+    // Authorization is still checked before the session can be queried.
+    fixture.tables.workspace_members.length = 0;
+    await expect(snapshot(fixture.ctx, continuation)).rejects.not.toMatchObject(unavailable);
+  });
+
+  it("does not classify an unexpected snapshot session read error as expiry", async () => {
+    const fixture = createFixture();
+    const snapshot = (syncFunctions.snapshot as RegisteredFunction)._handler;
+    const request = { workspace_id: "ws-1", page_size: 1, tables: ["threads"] };
+    const first = await snapshot(fixture.ctx, request);
+    const get = fixture.ctx.db.get;
+    const transient = new Error("database read failed");
+    const ctx = { ...fixture.ctx, db: { ...fixture.ctx.db, get: (id: string) => {
+      if (id === first.snapshotId) throw transient;
+      return get(id);
+    } } };
+    await expect(snapshot(ctx, { ...request, page_token: first.nextPageToken })).rejects.toBe(transient);
   });
 
   it("mints UUID op_ids and durably contains legacy prefixed ids", async () => {
