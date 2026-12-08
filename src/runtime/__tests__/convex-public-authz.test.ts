@@ -541,7 +541,7 @@ describe('Convex authorization boundary', () => {
 
         await expect(
             registered(backgroundJobFunctions.create)._handler(ctx, input)
-        ).rejects.toThrow('per user');
+        ).resolves.toEqual({ kind: 'capacity' });
         expect(insert).not.toHaveBeenCalled();
 
         await expect(

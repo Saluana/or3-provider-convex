@@ -646,7 +646,7 @@ export default defineSchema({
     /** Small lifecycle row; large response bodies stay out of control polls. */
     background_job_controls: defineTable({
         job_id: v.id('background_jobs'), user_id: v.string(), status: v.union(v.literal('streaming'), v.literal('complete'), v.literal('error'), v.literal('aborted')),
-        revision: v.number(), attempts: v.number(), lease_owner: v.optional(v.string()), workspace_id: v.optional(v.string()),
+        cancel_requested: v.optional(v.boolean()), revision: v.number(), attempts: v.number(), lease_owner: v.optional(v.string()), workspace_id: v.optional(v.string()),
     }).index('by_job', ['job_id']),
 
     background_jobs: defineTable({
@@ -701,6 +701,7 @@ export default defineSchema({
 
     /** Idempotent receipts for atomic canonical generation writes. */
     background_generation_receipts: defineTable({
+        admission_lookup_key: v.optional(v.string()),
         workspace_id: v.id('workspaces'),
         generation_id: v.string(),
         stage: v.union(v.literal('admission'), v.literal('finalization')),

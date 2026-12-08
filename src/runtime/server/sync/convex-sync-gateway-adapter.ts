@@ -116,6 +116,11 @@ function fingerprint(value: unknown): string {
     return createHash('sha256').update(stableJson(value)).digest('hex');
 }
 
+function admissionLookupKey(actor: CanonicalHistoryActor,
+    identity: Pick<ChatGenerationAdmissionEnvelope, 'admissionId' | 'generationId' | 'threadId' | 'messageId'>) {
+    return fingerprint([actor.userId, actor.workspaceId, identity.admissionId, identity.generationId, identity.threadId, identity.messageId]);
+}
+
 function backgroundHistoryOpId(
     admission: Pick<ChatGenerationAdmissionEnvelope, 'workspaceId' | 'generationId'>,
     stage: string
@@ -408,6 +413,16 @@ export class ConvexSyncGatewayAdapter implements SyncGatewayAdapter {
         signal?.throwIfAborted(); return result;
     }
 
+    async hasSettledChatGeneration(actor: CanonicalHistoryActor,
+        identity: Pick<ChatGenerationAdmissionEnvelope, 'admissionId' | 'generationId' | 'threadId' | 'messageId'>,
+        admission?: ChatGenerationAdmissionEnvelope): Promise<boolean> {
+        return await getConvexClient().query(internalApi.sync.hasSettledChatGeneration, {
+            actor_user_id: actor.userId as Id<'users'>, workspace_id: toWorkspaceId(actor.workspaceId),
+            generation_id: identity.generationId, lookup_key: admissionLookupKey(actor, identity),
+            ...(admission ? { fingerprint: fingerprint(admission) } : {}),
+        }).catch(normalizeHistoryFailure);
+    }
+
     async admitChatGeneration(
         actor: CanonicalHistoryActor,
         input: ChatGenerationAdmissionEnvelope
@@ -441,6 +456,7 @@ export class ConvexSyncGatewayAdapter implements SyncGatewayAdapter {
             };
         });
         const result = await getConvexClient().mutation(internalApi.sync.admitChatGeneration, {
+            lookup_key: admissionLookupKey(actor, admission),
             workspace_id: toWorkspaceId(admission.workspaceId),
             actor_user_id: actor.userId as Id<'users'>,
             generation_id: admission.generationId,

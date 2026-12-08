@@ -572,6 +572,15 @@ missing credentials, invalid policies, and backend failures; they no longer
 switch to process-local memory during an outage. Select the host's `memory`
 rate-limit provider explicitly when process-local limits are intended.
 
+Chat jobs preserve the committed text and reasoning when a worker loses its lease
+after a model dispatch. The existing Continue action can extend the saved prefix.
+An active worker settles a Stop request after cancelling its upstream reader.
+Canonical admission and finalization receipts identify completed requests after
+job retention expires. Admission and worker claims enforce per-workspace capacity
+alongside the global and per-user limits. Set `OR3_BACKGROUND_MAX_JOBS_PER_WORKSPACE`
+in OR3 Chat to change the default of 10.
+Deploy the matching Convex schema and backend functions with the provider update.
+
 Background jobs also implement owner-scoped lookup by admission idempotency
 key, allowing the host to recover an admitted job when the original response
 was lost. Deploy the updated `backgroundJobs.ts` before using this recovery.
