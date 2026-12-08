@@ -17,6 +17,16 @@ describe('Convex direct checked delivery', () => {
         mutation.mockRejectedValue(error);
         await expect(provider.push({ scope: { workspaceId: 'ws' }, historyIncarnation: history, ops: [] })).rejects.toBe(error);
     });
+    it('preserves the backend snapshot-unavailable code for the direct client', async () => {
+        const provider = createConvexSyncProvider(client as any);
+        const failure = Object.assign(new Error('snapshot unavailable'), {
+            data: { code: 'OR3_SYNC_SNAPSHOT_UNAVAILABLE', statusCode: 410 },
+        });
+        mutation.mockRejectedValueOnce(failure);
+        await expect(provider.snapshot!({
+            scope: { workspaceId: 'ws' }, historyIncarnation: history, pageSize: 1, pageToken: 'saved',
+        })).rejects.toBe(failure);
+    });
     it('rejects incapable backends and malformed pages before delivery', async () => {
         const provider = createConvexSyncProvider(client as any);
         mutation.mockResolvedValue({ changes: [], nextCursor: 0, hasMore: false });
