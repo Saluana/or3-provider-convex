@@ -39,8 +39,13 @@ function getClient() {
     return getConvexClient();
 }
 
+// Older hosts supply only the global and per-user limits.
+function slotConfig(): ReturnType<typeof getJobConfig> & { maxConcurrentJobsPerWorkspace?: number } {
+    return getJobConfig();
+}
+
 function workerSlotLimits() {
-    const config = getJobConfig();
+    const config = slotConfig();
     return { total: config.maxConcurrentJobs, user: config.maxConcurrentJobsPerUser,
         workspace: config.maxConcurrentJobsPerWorkspace ?? config.maxConcurrentJobs };
 }
@@ -94,7 +99,7 @@ export const convexJobProvider: BackgroundJobProvider = {
 
     async createJob(params: CreateJobParams): Promise<string> {
         const client = getClient();
-        const config = getJobConfig();
+        const config = slotConfig();
 
         const result = await client.mutation(internalApi.backgroundJobs.create, {
             user_id: params.userId,
