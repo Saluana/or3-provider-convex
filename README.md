@@ -137,6 +137,12 @@ to let pending replies enter canonical history and complete.
 
 Background chat admissions emit the existing thread and user-message create hooks after commit when those rows are newly created. Replayed admissions do not emit them again; hook delivery failures do not fail admission. Deploy the matching backend template to enable these hooks.
 
+## Sync gateway webhooks
+
+Ordinary gateway pushes emit create, update or soft-delete hooks once per newly applied operation ID. Repeated IDs, retries of committed operations and losing writes do not emit again. Chat generation admission emits creates only. This describes gateway hook dispatch, not the delivery retry policy.
+
+The provider bundles its mapping so an existing host does not need a new runtime import. Edit `server/utils/webhooks/sync-hook.ts` in OR3 Chat and run `bun run provider-host-contracts` there to refresh the provider copies. Check parity with `bun run provider-host-contracts:check`.
+
 ## Atomic webhook registration quotas
 
 The webhook store advertises `registrationLimit: 'atomic-v1'` and passes the optional `createWebhook(input, limit)` argument to its backend mutation. The indexed scope check and insertion run in one Convex mutation; exhaustion throws `WEBHOOK_LIMIT_EXCEEDED` at the store boundary. Deploy the matching backend templates as well as updating the provider package before integrating the coordinated OR3 Chat registration change. Old backends reject the new argument rather than bypassing the quota.

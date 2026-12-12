@@ -99,7 +99,7 @@ export type parseChatGenerationAdmissionEnvelope<T = any, U = any, V = any, W = 
 export const parseChatGenerationAdmissionEnvelope: any = undefined;
 export type parseToolResultArtifact<T = any, U = any, V = any, W = any, X = any> = any;
 export const parseToolResultArtifact: any = undefined;
-export type PendingOp = { stamp: { opId: string; [key: string]: any }; tableName: string; operation: string; payload?: any; [key: string]: any };
+export type PendingOp = { stamp: { opId: string; [key: string]: any }; tableName: string; operation: string; pk: string; payload?: any; [key: string]: any };
 export const PendingOp: any = undefined;
 export type PluginConnectionStore<T = any, U = any, V = any, W = any, X = any> = any;
 export const PluginConnectionStore: any = undefined;

@@ -495,173 +495,56 @@ describe('ConvexSyncGatewayAdapter', () => {
         } finally { errorLog.mockRestore(); }
     });
 
-    it('emits webhook runtime hooks for successful push operations', async () => {
+    it.each([
+        ['threads', 'put', false, 'db.threads.create:action:after'],
+        ['threads', 'put', true, 'db.threads.update:action:after'],
+        ['threads', 'delete', true, 'db.threads.delete:action:soft:after'],
+        ['messages', 'put', true, 'db.messages.update:action:after'],
+        ['posts', 'put', false, 'db.documents.create:action:after'],
+        ['posts', 'put', true, 'db.documents.update:action:after'],
+        ['posts', 'delete', true, 'db.documents.delete:action:soft:after'],
+    ] as const)('dispatches one %s %s hook (existing=%s) for repeated batch slots', async (tableName, operation, wasExisting, hook) => {
         const adapter = new ConvexSyncGatewayAdapter();
-        resolveSessionContextMock.mockResolvedValue({
-            authenticated: true,
-            user: { id: 'user-1' },
-        });
-        mutationMock.mockResolvedValue({
-            results: [
-                {
-                    opId: 'op-1',
-                    success: true,
-                    serverVersion: 7,
-                    tableName: 'threads',
-                    operation: 'put',
-                    payload: {
-                        id: 'thread-1',
-                        title: 'Renamed',
-                    },
-                    wasExisting: false,
-                    applied: true,
-                },
-            ],
-            serverVersion: 7,
-        });
+        resolveSessionContextMock.mockResolvedValue({ authenticated: true, user: { id: 'user-1' } });
+        const op = {
+            id: 'pending-1', tableName, operation, pk: 'row-1', payload: { title: 'Submitted' },
+            stamp: { opId: 'op-1', deviceId: 'device-1', hlc: '1:0:device-1', clock: 2 },
+            createdAt: Date.now(), attempts: 0, status: 'pending' as const,
+        };
+        const receipt = {
+            opId: op.stamp.opId, success: true, serverVersion: 7, tableName, operation,
+            payload: { title: 'Committed' }, wasExisting, applied: true,
+        };
+        mutationMock.mockResolvedValue({ results: [receipt, receipt], serverVersion: 7 });
 
-        await adapter.push(makeEvent(), {
-            scope: { workspaceId: 'ws-1' },
-            ops: [
-                {
-                    id: 'pending-1',
-                    tableName: 'threads',
-                    operation: 'put',
-                    pk: 'thread-1',
-                    payload: { id: 'thread-1', title: 'Renamed' },
-                    stamp: {
-                        opId: 'op-1',
-                        deviceId: 'device-1',
-                        hlc: '1:0:device-1',
-                        clock: 2,
-                    },
-                    createdAt: Date.now(),
-                    attempts: 0,
-                    status: 'pending',
-                },
-            ],
-        });
+        await adapter.push(makeEvent(), { scope: { workspaceId: 'ws-1' }, ops: [op, op] });
 
-        expect(emitWebhookSystemHookMock).toHaveBeenCalledWith(
-            'db.threads.create:action:after',
-            expect.objectContaining({
-                id: 'thread-1',
-                workspace_id: 'ws-1',
-                user_id: 'user-1',
-            })
-        );
+        expect(emitWebhookSystemHookMock).toHaveBeenCalledTimes(1);
+        expect(emitWebhookSystemHookMock).toHaveBeenCalledWith(hook, expect.objectContaining({
+            id: op.pk, workspace_id: 'ws-1', user_id: 'user-1', title: 'Committed',
+            ...(operation === 'delete' ? { deleted: true } : {}),
+        }));
     });
 
-    it('does not emit webhook hooks for idempotent replay', async () => {
-        const adapter = new ConvexSyncGatewayAdapter();
-        resolveSessionContextMock.mockResolvedValue({
-            authenticated: true,
-            user: { id: 'user-1' },
-        });
+    it.each([
+        { success: true, applied: false, replayed: true },
+        { success: true, applied: true, replayed: true },
+        { success: true, applied: false, replayed: false },
+        { success: false, applied: false, replayed: false },
+    ])('skips replayed, losing and failed writes %j', async result => {
         mutationMock.mockResolvedValue({
-            results: [
-                {
-                    opId: 'op-1',
-                    success: true,
-                    serverVersion: 7,
-                    tableName: 'threads',
-                    operation: 'put',
-                    payload: {
-                        id: 'thread-1',
-                        title: 'Renamed',
-                    },
-                    wasExisting: true,
-                    applied: true,
-                },
-            ],
+            results: [{ opId: 'op-1', serverVersion: 7, wasExisting: true, ...result }],
             serverVersion: 7,
         });
-
-        await adapter.push(makeEvent(), {
+        await new ConvexSyncGatewayAdapter().push(makeEvent(), {
             scope: { workspaceId: 'ws-1' },
-            ops: [
-                {
-                    id: 'pending-1',
-                    tableName: 'threads',
-                    operation: 'put',
-                    pk: 'thread-1',
-                    payload: { id: 'thread-1', title: 'Renamed' },
-                    stamp: {
-                        opId: 'op-1',
-                        deviceId: 'device-1',
-                        hlc: '1:0:device-1',
-                        clock: 2,
-                    },
-                    createdAt: Date.now(),
-                    attempts: 0,
-                    status: 'pending',
-                },
-            ],
+            ops: [{
+                id: 'pending-1', tableName: 'threads', operation: 'put', pk: 'thread-1',
+                stamp: { opId: 'op-1', deviceId: 'device-1', hlc: '1:0:device-1', clock: 2 },
+                createdAt: Date.now(), attempts: 0, status: 'pending',
+            }],
         });
-
         expect(emitWebhookSystemHookMock).not.toHaveBeenCalled();
-    });
-
-    it('maps posts table pushes to document webhook hooks', async () => {
-        const adapter = new ConvexSyncGatewayAdapter();
-        resolveSessionContextMock.mockResolvedValue({
-            authenticated: true,
-            user: { id: 'user-1' },
-        });
-        mutationMock.mockResolvedValue({
-            results: [
-                {
-                    opId: 'op-post-1',
-                    success: true,
-                    serverVersion: 9,
-                    tableName: 'posts',
-                    operation: 'put',
-                    payload: {
-                        id: 'doc-1',
-                        title: 'Doc title',
-                        post_type: 'document',
-                    },
-                    wasExisting: false,
-                    applied: true,
-                },
-            ],
-            serverVersion: 9,
-        });
-
-        await adapter.push(makeEvent(), {
-            scope: { workspaceId: 'ws-1' },
-            ops: [
-                {
-                    id: 'pending-post-1',
-                    tableName: 'posts',
-                    operation: 'put',
-                    pk: 'doc-1',
-                    payload: {
-                        id: 'doc-1',
-                        title: 'Doc title',
-                        post_type: 'document',
-                    },
-                    stamp: {
-                        opId: 'op-post-1',
-                        deviceId: 'device-1',
-                        hlc: '1:0:device-1',
-                        clock: 1,
-                    },
-                    createdAt: Date.now(),
-                    attempts: 0,
-                    status: 'pending',
-                },
-            ],
-        });
-
-        expect(emitWebhookSystemHookMock).toHaveBeenCalledWith(
-            'db.documents.create:action:after',
-            expect.objectContaining({
-                id: 'doc-1',
-                workspace_id: 'ws-1',
-                user_id: 'user-1',
-            })
-        );
     });
 
     it('retries transient transport errors before succeeding', async () => {

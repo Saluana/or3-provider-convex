@@ -55,6 +55,7 @@ import { CONVEX_JWT_TEMPLATE, CONVEX_PROVIDER_ID } from '~~/shared/cloud/provide
 import { resolveProviderToken } from '~~/server/auth/token-broker/resolve';
 import { resolveSessionContext } from '~~/server/auth/session';
 import { emitWebhookSystemHook } from '~~/server/utils/webhooks/runtime';
+import { resolveHookEmission, type HookEmission } from './sync-hook';
 import { canRunSyncHistoryGc } from '../../utils/sync-history-gc-policy';
 import { getConvexClient } from '../utils/convex-client';
 import { sanitizePayloadForSync } from '~~/shared/sync/sanitize';
@@ -93,11 +94,6 @@ type ConvexPullChange = {
     };
 };
 
-type HookEmission = {
-    hookName: string;
-    payload: Record<string, unknown>;
-};
-
 function nowEpoch(): number {
     return Math.floor(Date.now() / 1000);
 }
@@ -134,152 +130,6 @@ function backgroundHistoryOpId(
     hex[16] = ((Number.parseInt(hex[16]!, 16) & 0x3) | 0x8).toString(16);
     const value = hex.join('');
     return `${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20)}`;
-}
-
-function toWebhookEntityPayload(input: {
-    op: PendingOp;
-    workspaceId: string;
-    now: number;
-    userId?: string;
-    deleted?: boolean;
-}): Record<string, unknown> {
-    const base =
-        input.op.payload && typeof input.op.payload === 'object'
-            ? { ...(input.op.payload as Record<string, unknown>) }
-            : {};
-
-    if (typeof base.id !== 'string' || base.id.length === 0) {
-        base.id = input.op.pk;
-    }
-    if (
-        typeof base.workspace_id !== 'string' ||
-        base.workspace_id.length === 0
-    ) {
-        base.workspace_id = input.workspaceId;
-    }
-    if (
-        input.userId &&
-        (typeof base.user_id !== 'string' || base.user_id.length === 0)
-    ) {
-        base.user_id = input.userId;
-    }
-    if (input.deleted) {
-        base.deleted = true;
-    }
-    if (typeof base.updated_at !== 'number') {
-        base.updated_at = input.now;
-    }
-
-    return base;
-}
-
-function resolveHookEmission(input: {
-    op: PendingOp;
-    workspaceId: string;
-    now: number;
-    userId?: string;
-    wasExisting: boolean;
-    applied: boolean;
-}): HookEmission | null {
-    if (!input.applied) {
-        return null;
-    }
-
-    const { op } = input;
-    if (op.tableName === 'threads') {
-        if (op.operation === 'delete') {
-            return {
-                hookName: 'db.threads.delete:action:soft:after',
-                payload: toWebhookEntityPayload({
-                    op,
-                    workspaceId: input.workspaceId,
-                    now: input.now,
-                    userId: input.userId,
-                    deleted: true,
-                }),
-            };
-        }
-
-        return {
-            hookName: input.wasExisting
-                ? 'db.threads.update:action:after'
-                : 'db.threads.create:action:after',
-            payload: toWebhookEntityPayload({
-                op,
-                workspaceId: input.workspaceId,
-                now: input.now,
-                userId: input.userId,
-            }),
-        };
-    }
-
-    if (op.tableName === 'messages') {
-        if (op.operation === 'delete') {
-            return {
-                hookName: 'db.messages.delete:action:soft:after',
-                payload: toWebhookEntityPayload({
-                    op,
-                    workspaceId: input.workspaceId,
-                    now: input.now,
-                    userId: input.userId,
-                    deleted: true,
-                }),
-            };
-        }
-
-        return {
-            hookName: input.wasExisting
-                ? 'db.messages.update:action:after'
-                : 'db.messages.create:action:after',
-            payload: toWebhookEntityPayload({
-                op,
-                workspaceId: input.workspaceId,
-                now: input.now,
-                userId: input.userId,
-            }),
-        };
-    }
-
-    if (op.tableName === 'documents' || op.tableName === 'posts') {
-        if (op.operation === 'delete') {
-            return {
-                hookName: 'db.documents.delete:action:soft:after',
-                payload: toWebhookEntityPayload({
-                    op,
-                    workspaceId: input.workspaceId,
-                    now: input.now,
-                    userId: input.userId,
-                    deleted: true,
-                }),
-            };
-        }
-
-        return {
-            hookName: input.wasExisting
-                ? 'db.documents.update:action:after'
-                : 'db.documents.create:action:after',
-            payload: toWebhookEntityPayload({
-                op,
-                workspaceId: input.workspaceId,
-                now: input.now,
-                userId: input.userId,
-            }),
-        };
-    }
-
-    if (op.tableName === 'notifications' && op.operation === 'put') {
-        return {
-            hookName: 'notify:action:push',
-            payload: toWebhookEntityPayload({
-                op,
-                workspaceId: input.workspaceId,
-                now: input.now,
-                userId: input.userId,
-            }),
-        };
-    }
-
-    return null;
 }
 
 function inferWasExistingFallback(op: PendingOp): boolean {
@@ -470,14 +320,11 @@ export class ConvexSyncGatewayAdapter implements SyncGatewayAdapter {
         }).catch(normalizeHistoryFailure) as AdmitChatGenerationResult & { hookRows?: Array<{ tableName: 'threads' | 'messages'; payload: Record<string, unknown>; wasExisting: boolean; applied: boolean }> };
         for (const row of result.hookRows ?? []) {
             if (result.replayed || row.wasExisting || !row.applied) continue;
-            const op: PendingOp = {
-                id: String(row.payload.id), tableName: row.tableName, operation: 'put',
-                pk: String(row.payload.id), payload: row.payload,
-                stamp: { opId: String(row.payload.op_id), deviceId: backgroundHistoryDeviceId(admission.generationId),
-                    hlc: String(row.payload.hlc), clock: Number(row.payload.clock) },
-                createdAt: nowEpoch(), attempts: 0, status: 'pending',
-            };
-            const emission = resolveHookEmission({ op, workspaceId: admission.workspaceId, now: nowEpoch(), userId: actor.userId, wasExisting: row.wasExisting, applied: row.applied });
+            const emission = resolveHookEmission({
+                op: { tableName: row.tableName, operation: 'put', pk: String(row.payload.id), payload: row.payload },
+                workspaceId: admission.workspaceId, now: nowEpoch(), userId: actor.userId,
+                wasExisting: row.wasExisting, applied: row.applied,
+            });
             if (emission) {
                 try {
                     await emitWebhookSystemHook(emission.hookName, emission.payload);
@@ -733,12 +580,11 @@ export class ConvexSyncGatewayAdapter implements SyncGatewayAdapter {
 
             const opByOpId = new Map(input.ops.map((op) => [op.stamp.opId, op]));
             const now = nowEpoch();
-            const emissions: HookEmission[] = [];
-
+            // A batch may repeat an identical operation. Convex returns one
+            // result per input slot, even when it committed only one write.
+            const emissions = new Map<string, HookEmission>();
             for (const resultItem of result.results) {
-                if (!resultItem.success) {
-                    continue;
-                }
+                if (!resultItem.success || emissions.has(resultItem.opId)) continue;
 
                 const sourceOp = opByOpId.get(resultItem.opId);
                 if (!sourceOp) {
@@ -760,14 +606,12 @@ export class ConvexSyncGatewayAdapter implements SyncGatewayAdapter {
                     wasExisting:
                         resultItem.wasExisting ?? inferWasExistingFallback(op),
                     applied: resultItem.applied === true,
+                    replayed: resultItem.replayed,
                 });
-
-                if (emission && resultItem.wasExisting !== true && resultItem.applied === true) {
-                    emissions.push(emission);
-                }
+                if (emission) emissions.set(resultItem.opId, emission);
             }
 
-            for (const emission of emissions) {
+            for (const emission of emissions.values()) {
                 await emitWebhookSystemHook(emission.hookName, emission.payload);
             }
 
