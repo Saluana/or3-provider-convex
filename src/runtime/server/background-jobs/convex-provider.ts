@@ -200,10 +200,11 @@ export const convexJobProvider: BackgroundJobProvider = {
             internalApi.backgroundJobs.update,
             extendedUpdatePayload
         );
-        assertLeaseWrite(result, update.leaseOwner);
-        if (result === false) {
-            const error = new Error('Background job stopped'); error.name = 'AbortError'; throw error;
+        // Deployed mutations return the same false for cancellation and lease loss.
+        if (result === false && (!update.leaseOwner || await this.checkJobAborted!(jobId))) {
+            throw Object.assign(new Error('Background job stopped'), { name: 'AbortError' });
         }
+        assertLeaseWrite(result, update.leaseOwner);
     },
 
     async completeJob(

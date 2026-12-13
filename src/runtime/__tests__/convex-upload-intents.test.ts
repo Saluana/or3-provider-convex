@@ -390,6 +390,18 @@ describe('Convex persisted upload intents', () => {
     await expect(handler(backgroundFunctions.checkAborted)(f.ctx, { job_id: jobId })).resolves.toBe(true);
   });
 
+  it('rejects leased progress while cancellation awaits terminal persistence', async () => {
+    const f = fixture();
+    const { jobId } = await handler(backgroundFunctions.create)(f.ctx, { user_id: 'user-1', thread_id: 't1', message_id: 'm1',
+      model: 'test', max_concurrent_jobs: 5, max_concurrent_jobs_per_user: 2 });
+    await f.ctx.db.patch(jobId, { execution: { workspaceId: 'ws' }, lease_owner: 'worker', lease_expires_at: Date.now() + 60000 });
+    await handler(backgroundFunctions.abort)(f.ctx, { job_id: jobId, user_id: 'user-1' });
+    await expect(handler(backgroundFunctions.checkAborted)(f.ctx, { job_id: jobId })).resolves.toBe(true);
+    await expect(handler(backgroundFunctions.update)(f.ctx, { job_id: jobId, lease_owner: 'worker', content_chunk: 'late' }))
+      .resolves.toBe(false);
+    expect(await f.ctx.db.get(jobId)).toMatchObject({ status: 'streaming', content: '' });
+  });
+
   // Historical Trash must count, initialization must make bounded progress,
   // and subsequent uploads must not enumerate the file catalog again.
   it('backfills retained quota once and admits subsequent uploads without catalog scans', async () => {
