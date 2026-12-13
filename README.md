@@ -587,6 +587,10 @@ alongside the global and per-user limits. Set `OR3_BACKGROUND_MAX_JOBS_PER_WORKS
 in OR3 Chat to change the default of 10.
 Deploy the matching Convex schema and backend functions with the provider update.
 
+Leased progress writes stop on a cancellation request, even while the job is
+still streaming. The adapter checks cancellation after a rejected leased write
+to distinguish an abort from a superseded lease.
+
 Background jobs also implement owner-scoped lookup by admission idempotency
 key, allowing the host to recover an admitted job when the original response
 was lost. Deploy the updated `backgroundJobs.ts` before using this recovery.

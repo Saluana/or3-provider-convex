@@ -218,8 +218,19 @@ describe('convex background job provider', () => {
         });
     });
 
+    it('checks cancellation only after a rejected leased progress write', async () => {
+        mutation.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+        query.mockResolvedValueOnce(true);
+        const update = { contentChunk: 'progress', leaseOwner: 'worker' };
+        await convexJobProvider.updateJob('job-1', update);
+        expect(query).not.toHaveBeenCalled();
+        await expect(convexJobProvider.updateJob('job-1', update)).rejects.toMatchObject({ name: 'AbortError' });
+        expect(query).toHaveBeenCalledWith('backgroundJobs.checkAborted', { job_id: 'job-1' });
+    });
+
     it('rejects a fenced write after its lease is superseded', async () => {
         mutation.mockResolvedValue(false);
+        query.mockResolvedValueOnce(false);
 
         await expect(
             convexJobProvider.updateJob('job-1', {

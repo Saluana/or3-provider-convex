@@ -450,7 +450,7 @@ export const update = internalMutation({
     },
     handler: async (ctx, args) => {
         const job = await ctx.db.get(args.job_id);
-        if (!job || job.status !== 'streaming') return false;
+        if (!job || job.status !== 'streaming' || job.execution?.cancellationRequestedAt !== undefined) return false;
         if (
             (job.lease_owner !== undefined || args.lease_owner !== undefined) &&
             (job.lease_owner !== args.lease_owner ||
@@ -1119,7 +1119,7 @@ async function readJobControl(ctx: QueryCtx | MutationCtx, jobId: Id<'background
     // Existing in-flight jobs finish normally across a scaffold upgrade.
     const job = await ctx.db.get(jobId);
     return job ? { user_id: job.user_id, status: job.status, attempts: job.attempts ?? 0,
-        lease_owner: job.lease_owner, workspace_id: job.execution?.workspaceId, cancel_requested: !!job.execution?.cancellationRequestedAt, revision: undefined } : null;
+        lease_owner: job.lease_owner, workspace_id: job.execution?.workspaceId, cancel_requested: job.execution?.cancellationRequestedAt !== undefined, revision: undefined } : null;
 }
 
 /** Small monotonic revision lets remote viewers skip unchanged large snapshots.
@@ -1136,7 +1136,7 @@ async function patchJob(ctx: MutationCtx, jobId: Id<'background_jobs'>, patch: R
         ...('status' in patch ? { status: patch.status } : {}),
         ...('attempts' in patch ? { attempts: patch.attempts } : {}),
         ...('lease_owner' in patch ? { lease_owner: patch.lease_owner } : {}),
-        ...('execution' in patch ? { workspace_id: patch.execution?.workspaceId, cancel_requested: !!patch.execution?.cancellationRequestedAt } : {}),
+        ...('execution' in patch ? { workspace_id: patch.execution?.workspaceId, cancel_requested: patch.execution?.cancellationRequestedAt !== undefined } : {}),
     });
 }
 
