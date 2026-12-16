@@ -99,16 +99,26 @@ async function readNativeFile(event: H3Event, session: Awaited<ReturnType<typeof
 
 /** No browser token or URL: only the host archive route calls this method. */
 export async function readConvexBackupFile(event: H3Event, input: { workspaceId: string; hash: string; storageId: string }): Promise<Response> {
+    return readServerOriginal(event, input, 'backup');
+}
+
+export async function readConvexChatAttachment(event: H3Event, input: { workspaceId: string; hash: string; storageId: string }): Promise<Response> {
+    if (!/^sha256:[a-f0-9]{64}$/.test(input.hash)) throw createError({ statusCode: 404, statusMessage: 'File not found' });
+    return readServerOriginal(event, input, 'chat');
+}
+
+async function readServerOriginal(event: H3Event, input: { workspaceId: string; hash: string; storageId: string }, purpose: 'backup' | 'chat'): Promise<Response> {
     const session = await requireSession(event);
     await requireStorageWorkspaceAccess(event, session, input.workspaceId);
-    const read = () => readNativeFile(event, session, input.workspaceId, input.hash, input.storageId);
+    // Chat must use the live file query, never the archive's retained-file permission.
+    const read = () => readNativeFile(event, session, input.workspaceId, input.hash, purpose === 'backup' ? input.storageId : undefined);
     const file = await read();
     if (file.storageId !== input.storageId) throw createError({ statusCode: 404, statusMessage: 'File not found' });
     let response: Response;
     try {
-        response = await fetch(file.url, { redirect: 'error', signal: AbortSignal.timeout(120_000) });
+        response = await fetch(file.url, { redirect: 'error', signal: AbortSignal.timeout(purpose === 'backup' ? 120_000 : 30_000) });
     } catch {
-        throw createError({ statusCode: 502, statusMessage: 'Convex backup download unavailable' });
+        throw createError({ statusCode: 502, statusMessage: `Convex ${purpose} download unavailable` });
     }
     try {
         if (!response.ok || !response.body) throw createError({ statusCode: response.status === 404 ? 404 : 502, statusMessage: 'Convex original unavailable' });

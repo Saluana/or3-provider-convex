@@ -29,7 +29,7 @@ import {
 import { resolveConvexAuthProvider } from '../utils/provider-compat';
 import { resolvePresignExpiresAt } from '~~/server/utils/storage/presign-expiry';
 import { resolveSessionContext } from '~~/server/auth/session';
-import { createConvexDownloadUrl, readConvexBackupFile } from './convex-download';
+import { createConvexDownloadUrl, readConvexBackupFile, readConvexChatAttachment } from './convex-download';
 
 const CommitInputSchema = z.object({
     workspace_id: z.string().min(1),
@@ -150,6 +150,8 @@ export class ConvexStorageGatewayAdapter implements StorageGatewayAdapter {
     async presignDownload(event: H3Event, input: PresignDownloadRequest): Promise<PresignDownloadResponse> {
         return createConvexDownloadUrl(event, input);
     }
+
+    readonly readChatAttachment = readConvexChatAttachment;
 
     async readBackupFile(event: H3Event, input: { workspaceId: string; hash: string; storageId: string }): Promise<Response> {
         return readConvexBackupFile(event, input);

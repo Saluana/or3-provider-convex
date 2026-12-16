@@ -63,6 +63,22 @@ describe('Convex HTTP download delivery', () => {
     });
     afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+    it('reads live chat originals and rejects replacements during fetch', async () => {
+        const adapter = new ConvexStorageGatewayAdapter();
+        const event = {} as import('h3').H3Event;
+        const input = { workspaceId: 'ws-1', hash: HASH, storageId: 'blob-1' };
+        expect(await (await adapter.readChatAttachment(event, input)).text()).toBe('<h1>stored bytes</h1>');
+        expect(f.query).toHaveBeenCalledTimes(2);
+        expect(f.query).toHaveBeenLastCalledWith(expect.anything(), { workspace_id: 'ws-1', hash: HASH });
+        const response = new Response('stale');
+        f.fetch.mockImplementationOnce(async () => { f.file.storageId = 'replaced'; return response; });
+        await expect(adapter.readChatAttachment(event, input)).rejects.toMatchObject({ statusCode: 404 });
+        expect(response.bodyUsed).toBe(true);
+        f.allowed = false;
+        await expect(adapter.readChatAttachment(event, input)).rejects.toMatchObject({ statusCode: 403 });
+        expect(f.fetch).toHaveBeenCalledTimes(2);
+    });
+
     it.each([HASH, 'md5:' + 'b'.repeat(32)])('streams %s with current canonical inert headers instead of native headers or caller metadata', async hash => {
         const signed = await issue(hash);
         const response = await get(signed.url);

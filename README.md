@@ -922,3 +922,12 @@ On OR3 Chat hosts that support Files and Projects folders, this provider syncs f
 ## Workspace signup templates
 
 The provider stores private template publication and setup records for OR3 workspace signup templates. Deploy the updated Convex scaffold to enable template records and native template image storage.
+
+## Chat attachments
+
+Compatible OR3 Chat hosts can use `readChatAttachment` for live SHA-256 images
+and PDFs. The adapter resolves the current user and workspace, checks the live
+storage ID before and after fetching the original, and keeps the native URL
+server-side. This uses the existing internal `storage.getFileUrl` query.
+The host verifies canonical metadata, length and digest before model dispatch.
+An older installed adapter without this method continues to use inline requests.
