@@ -549,6 +549,8 @@ Deploy the updated schema and storage.ts alongside the sync templates. file_meta
 
 Deploy the updated schema, storage.ts, sync.ts, storageDeletion.ts and workspace cleanup together. Native deletion/GC writes a private storage_deletion_claims barrier in the same mutation as physical deletion; sync metadata/reference creation honors it. Verified upload commits alone release a hash claim. Stale native storage IDs are rejected even after re-upload, including legacy metadata with a missing or empty storage provider ID. Claims persist until verified re-upload or workspace purge, independently of sync history retention. The runtime probes storage.deletionCapability and refuses cleanup against older scaffolds. The host additionally requires a matching storage/sync deletion-coordination declaration. Filesystem storage remains fail closed because it cannot join the canonical Convex transaction.
 
+For open registration, `getOrCreateUser` uses the atomic `workspaces.ensure` result. The current template sets `firstWorkspace` only when it inserts the auth account. The provider reports that result as `createdUser` so concurrent first requests emit a single signup event.
+
 ## Instance signup invitations
 
 The updated host distinguishes signup invites from existing team invites. Signup invites create a private workspace for the recipient. A team invite also grants the chosen role in the shared workspace. When someone joins from a link or registration form, their first chat opens in their private workspace. They can select the joined team from the workspace switcher. This requires the updated host and rebuilt provider artifacts, rather than the existing published release alone.
@@ -614,6 +616,8 @@ concurrent durable rate limiting,
 invalid/missing configuration and outages, retained metadata pagination,
 native upload retries, durable connection CAS/evidence, internal-only access,
 and workspace cleanup. It never accepts a production deployment URL.
+
+The provider forwards the host archive signal to storage. Updated hosts allow 120 seconds to connect and another 120 seconds per pending read, pausing the timer while the client accepts the previous chunk. Older hosts without that signal keep the two-minute total timeout.
 
 Workspace archives include retained Trash originals through the server-only
 `sync:backupSnapshot` and `storage:getBackupFileUrl` functions. Normal sync still

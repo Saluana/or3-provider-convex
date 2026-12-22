@@ -98,7 +98,7 @@ async function readNativeFile(event: H3Event, session: Awaited<ReturnType<typeof
 }
 
 /** No browser token or URL: only the host archive route calls this method. */
-export async function readConvexBackupFile(event: H3Event, input: { workspaceId: string; hash: string; storageId: string }): Promise<Response> {
+export async function readConvexBackupFile(event: H3Event, input: { workspaceId: string; hash: string; storageId: string; signal?: AbortSignal }): Promise<Response> {
     return readServerOriginal(event, input, 'backup');
 }
 
@@ -107,7 +107,7 @@ export async function readConvexChatAttachment(event: H3Event, input: { workspac
     return readServerOriginal(event, input, 'chat');
 }
 
-async function readServerOriginal(event: H3Event, input: { workspaceId: string; hash: string; storageId: string }, purpose: 'backup' | 'chat'): Promise<Response> {
+async function readServerOriginal(event: H3Event, input: { workspaceId: string; hash: string; storageId: string; signal?: AbortSignal }, purpose: 'backup' | 'chat'): Promise<Response> {
     const session = await requireSession(event);
     await requireStorageWorkspaceAccess(event, session, input.workspaceId);
     // Chat must use the live file query, never the archive's retained-file permission.
@@ -116,7 +116,10 @@ async function readServerOriginal(event: H3Event, input: { workspaceId: string; 
     if (file.storageId !== input.storageId) throw createError({ statusCode: 404, statusMessage: 'File not found' });
     let response: Response;
     try {
-        response = await fetch(file.url, { redirect: 'error', signal: AbortSignal.timeout(purpose === 'backup' ? 120_000 : 30_000) });
+        const signal = purpose === 'backup'
+            ? input.signal ?? AbortSignal.timeout(120_000)
+            : AbortSignal.timeout(30_000);
+        response = await fetch(file.url, { redirect: 'error', signal });
     } catch {
         throw createError({ statusCode: 502, statusMessage: `Convex ${purpose} download unavailable` });
     }

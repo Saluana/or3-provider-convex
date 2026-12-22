@@ -132,6 +132,8 @@ describe('ConvexAuthWorkspaceStore', () => {
         mutationMock.mockResolvedValueOnce({
             id: 'ws-created',
             user_id: 'internal-user-1',
+            name: 'Personal Workspace',
+            firstWorkspace: true,
         });
         await expect(
             firstRequestStore.getOrCreateUser({
@@ -140,7 +142,10 @@ describe('ConvexAuthWorkspaceStore', () => {
                 email: 'a@test.com',
                 displayName: 'A',
             })
-        ).resolves.toEqual({ userId: 'internal-user-1' });
+        ).resolves.toEqual({
+            userId: 'internal-user-1', createdUser: true,
+            firstWorkspace: { workspaceId: 'ws-created', workspaceName: 'Personal Workspace' },
+        });
 
         const laterRequestStore = new ConvexAuthWorkspaceStore();
         queryMock.mockResolvedValueOnce({
@@ -239,7 +244,7 @@ describe('ConvexAuthWorkspaceStore', () => {
                 provider: 'clerk',
                 providerUserId: 'provider-user-existing-1',
             })
-        ).resolves.toEqual({ userId: 'internal-user-existing-1' });
+        ).resolves.toEqual({ userId: 'internal-user-existing-1', createdUser: false });
         expect(mutationMock).not.toHaveBeenCalled();
     });
 
@@ -272,7 +277,7 @@ describe('ConvexAuthWorkspaceStore', () => {
             provider: 'basic-auth',
             providerUserId,
         });
-        expect(provisioned).toEqual({ userId: 'internal-user-basic-1' });
+        expect(provisioned).toEqual({ userId: 'internal-user-basic-1', createdUser: false });
         await expect(
             store.getOrCreateDefaultWorkspace(provisioned.userId)
         ).resolves.toMatchObject({ workspaceId: 'workspace-1' });
@@ -306,7 +311,7 @@ describe('ConvexAuthWorkspaceStore', () => {
                 providerUserId: 'u-legacy',
                 email: 'legacy@example.com',
             })
-        ).resolves.toEqual({ userId: 'internal-legacy' });
+        ).resolves.toEqual({ userId: 'internal-legacy', createdUser: false });
 
         expect(mutationMock).toHaveBeenCalledWith('workspaces.ensure', {
             provider: 'clerk',

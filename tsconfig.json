@@ -22,6 +22,7 @@
             "~/*": ["../or3-chat/app/*"],
             "~": ["../or3-chat/app"],
             "~/types/*": ["../or3-chat/types/*"],
+            "nuxt/app": ["../or3-chat/node_modules/nuxt/dist/app/index.d.ts"],
             "#imports": ["../or3-chat/node_modules/nuxt/dist/app/index.d.ts"],
             "#app": ["../or3-chat/.nuxt/types/app.d.ts"]
         }

@@ -165,7 +165,7 @@ export class ConvexAuthWorkspaceStore implements AuthWorkspaceStore {
         providerUserId: string;
         email?: string;
         displayName?: string;
-    }): Promise<{ userId: string; firstWorkspace?: { workspaceId: string; workspaceName: string } }> {
+    }): Promise<{ userId: string; createdUser?: boolean; firstWorkspace?: { workspaceId: string; workspaceName: string } }> {
         const convex = getAdminConvexClient(input.provider, input.providerUserId);
 
         const resolved = await this.runConvexOperation('workspaces.resolveSession', () =>
@@ -174,7 +174,7 @@ export class ConvexAuthWorkspaceStore implements AuthWorkspaceStore {
                 provider_user_id: input.providerUserId,
             })
         );
-        if (resolved?.user_id) return { userId: String(resolved.user_id) };
+        if (resolved?.user_id) return { userId: String(resolved.user_id), createdUser: false };
 
         if (resolved) {
             const existingAccount = await this.runConvexOperation(
@@ -185,7 +185,7 @@ export class ConvexAuthWorkspaceStore implements AuthWorkspaceStore {
                         provider_user_id: input.providerUserId,
                     })
             );
-            if (existingAccount?.user_id) return { userId: String(existingAccount.user_id) };
+            if (existingAccount?.user_id) return { userId: String(existingAccount.user_id), createdUser: false };
         }
 
         const ensured = await this.runConvexOperation('workspaces.ensure', () =>
@@ -198,6 +198,8 @@ export class ConvexAuthWorkspaceStore implements AuthWorkspaceStore {
         );
         if (ensured?.user_id) return {
             userId: String(ensured.user_id),
+            // ensure sets firstWorkspace only when it inserted the auth account.
+            createdUser: ensured.firstWorkspace === true,
             ...(ensured.firstWorkspace ? { firstWorkspace: { workspaceId: ensured.id, workspaceName: ensured.name } } : {}),
         };
 

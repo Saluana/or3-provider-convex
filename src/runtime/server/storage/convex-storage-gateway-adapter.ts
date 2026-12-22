@@ -153,7 +153,7 @@ export class ConvexStorageGatewayAdapter implements StorageGatewayAdapter {
 
     readonly readChatAttachment = readConvexChatAttachment;
 
-    async readBackupFile(event: H3Event, input: { workspaceId: string; hash: string; storageId: string }): Promise<Response> {
+    async readBackupFile(event: H3Event, input: { workspaceId: string; hash: string; storageId: string; signal?: AbortSignal }): Promise<Response> {
         return readConvexBackupFile(event, input);
     }
 

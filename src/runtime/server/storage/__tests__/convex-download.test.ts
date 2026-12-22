@@ -169,9 +169,11 @@ describe('Convex HTTP download delivery', () => {
                 }), { status: failure === 'missing' ? 404 : 200 });
             });
             if (failure === 'backend-outdated') f.query.mockRejectedValue(new Error('unknown function'));
-            const result = adapter.readBackupFile(event, { workspaceId: 'ws-1', hash: HASH, storageId: 'blob-1' });
+            const signal = new AbortController().signal;
+            const result = adapter.readBackupFile(event, { workspaceId: 'ws-1', hash: HASH, storageId: 'blob-1', signal });
             if (failure === 'ok') {
                 const response = await result;
+                expect(f.fetch.mock.calls.at(-1)?.[1]?.signal).toBe(signal);
                 const reader = response.body!.getReader();
                 expect(new TextDecoder().decode((await reader.read()).value)).toBe('retained original');
                 await reader.cancel();
