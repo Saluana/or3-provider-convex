@@ -560,6 +560,20 @@ try {
   const page=await invoke(f,'pull',{cursor:6,limit:10});
   assert.deepEqual(page.changes.map(row=>row.serverVersion),[7,8]);
  });
+ await check('delegation checks the workspace and thread before a terminal receipt and replays after commit', async () => {
+  const f=await client.mutation(anyApi.syncProbe.seed,{});
+  const thread={id:'thread',status:'active',pinned:false,forked:false,deleted:false,created_at:1,updated_at:1,clock:1};
+  const record={id:'assistant',thread_id:'thread',role:'assistant',index:1,order_key:'a',pending:true,deleted:false,clock:1,created_at:1,updated_at:1,data:{generation_id:'generation'}};
+  await invoke(f,'admitChatGeneration',{actor_user_id:f.user,generation_id:'generation',message_id:'assistant',kind:'new-turn',fingerprint:'admission',device_id:'background:generation',
+   records:[{table_name:'threads',op_id:crypto.randomUUID(),record:thread},{table_name:'messages',op_id:crypto.randomUUID(),record}]});
+  const finish=conditions=>invoke(f,'finalizeChatGeneration',{actor_user_id:f.user,generation_id:'generation',thread_id:'thread',message_id:'assistant',admission_clock:1,
+   fingerprint:'final',device_id:'background:generation',op_id:crypto.randomUUID(),snapshot:{status:'complete',content:'ok',reasoning:'',completedAt:2000,...conditions}});
+  await assert.rejects(finish({expectedWorkspaceRevision:'6'}),/ERR_DELEGATION_HISTORY_REVISION/);
+  await assert.rejects(finish({onlyIfThreadUnavailable:true}),/ERR_DELEGATION_HISTORY_REVISION/);
+  assert.equal((await finish({expectedWorkspaceRevision:'7'})).replayed,false);
+  assert.equal((await finish({expectedWorkspaceRevision:'7'})).replayed,true);
+  assert.equal((await read(f)).server_version_counter[0].value,8);
+ });
  await check('Explorer folders require capable clients across pushes, pulls and snapshot replay', async () => {
   const f=await client.mutation(anyApi.syncProbe.seed,{});
   assert.equal(await invoke(f,'explorerCapability'),'v1');

@@ -414,7 +414,20 @@ describe("Convex background request usage persistence", () => {
       assistantMessage: { id: "message-1", index: 1, order_key: "b", deleted: false, created_at: 1, updated_at: 1,
         clock: 2, pending: true, thread_id: "thread-a", role: "assistant" as const, data: { generation_id: "generation-1" } } };
     await adapter.admitChatGeneration(actor, admission);
-    await adapter.finalizeChatGeneration(actor, { admission, snapshot: { status: "complete", content: "answer", reasoning: "", completedAt: 2000 } });
+    const snapshot = { status: "complete" as const, content: "answer", reasoning: "", completedAt: 2000 };
+    const finalize = (conditions: Record<string, unknown>) =>
+      adapter.finalizeChatGeneration(actor, { admission, snapshot: { ...snapshot, ...conditions } });
+    expect(adapter.capabilities.delegationTerminalHistory).toBe("v1");
+    await expect(finalize({ expectedWorkspaceRevision: "05" })).rejects.toMatchObject({ code: "VALIDATION_ERROR" });
+    await expect(finalize({ expectedWorkspaceRevision: "5" })).rejects.toMatchObject({
+      code: "ERR_DELEGATION_HISTORY_REVISION", retryable: true,
+    });
+    await expect(finalize({ onlyIfThreadUnavailable: true })).rejects.toMatchObject({ retryable: true });
+    const revision = String(fixture.tables.server_version_counter[0]!.value);
+    expect(await finalize({ expectedWorkspaceRevision: revision })).toMatchObject({ status: "committed", replayed: false });
+    expect(await finalize({ onlyIfThreadUnavailable: true, expectedWorkspaceRevision: "5" }))
+      .toMatchObject({ status: "committed", replayed: true });
+    await expect(finalize({ content: "different" })).rejects.toMatchObject({ code: "CONFLICT" });
     fixture.tables.workspace_members[0]!.role = "viewer";
     const other = { ...actor, userId: "user-2" };
     fixture.tables.workspace_members.push({ _id: "member-2", workspace_id: "ws-1", user_id: other.userId, role: "viewer" });
@@ -2028,4 +2041,18 @@ it("previews bounded visible document prose without attachments, stale rows or s
   expect(await read()).toBeNull();
   fixture.tables.workspace_members.length = 0;
   await expect(read()).rejects.toThrow(/Forbidden/);
+});
+
+it("settles a deleted delegation thread as superseded without recreating history", async () => {
+  const fixture = createFixture("editor");
+  fixture.tables.messages[0]!.data = { generation_id: "generation-1" };
+  fixture.tables.threads[0]!.deleted = true;
+  const finalize = (syncFunctions.finalizeChatGeneration as RegisteredFunction)._handler;
+  const original = finalizationInput();
+  const input = { ...original, thread_id: "thread-a",
+    snapshot: { ...original.snapshot, expectedWorkspaceRevision: "5", onlyIfThreadUnavailable: true } };
+  expect(await finalize(fixture.ctx, input)).toEqual({status:"superseded",reason:"deleted"});
+  fixture.tables.threads[0]!.deleted = false;
+  expect(await finalize(fixture.ctx, input)).toEqual({status:"superseded",reason:"deleted"});
+  expect(fixture.tables.server_version_counter[0]!.value).toBe(5);
 });
