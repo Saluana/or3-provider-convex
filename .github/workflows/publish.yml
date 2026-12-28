@@ -54,7 +54,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: Saluana/or3-chat
-          ref: 4ca4bfc58612583e9472dae902d162cafaf29b2f
+          ref: 0f1a046bb860f6610e0cc1df59e29914d05125d7
           path: qualification-host
       - name: Verify bundled validator against canonical host source
         run: node scripts/build-template-pack.mjs --check-host qualification-host

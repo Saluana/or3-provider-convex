@@ -272,6 +272,7 @@ The provider registers itself via the OR3 hook/registry system at startup (Nitro
 - **Auth workspace store**: `ConvexAuthWorkspaceStore` — workspace/user management and session resolution
 - **Sync gateway adapter**: `ConvexSyncGatewayAdapter` — server-side gateway sync (pull/push/snapshot/canonical storage)
 - **Storage gateway adapter**: `ConvexStorageGatewayAdapter` — server-side gateway storage (presign/commit/delete/GC)
+- **Cloud agent inbox** for Dot and Muse on hosts with asynchronous inbox support
 - **Connect store**: encrypted device enrollment and connected-computer persistence when `OR3_CONNECT_PROVIDER=convex`
 - **Admin sync + storage adapters**: deployment health status and maintenance actions for the admin panel
 - **Admin store provider**: Convex workspace access, workspace settings, and admin user stores
@@ -298,6 +299,32 @@ File access and webhook delivery check membership in the named workspace.
 Switching the active workspace preserves that membership. Revocation and
 workspace deletion take effect on the next check. The matching backend resolves
 the named membership in one server request.
+
+#### Cloud agents
+
+Use an authenticated host with Convex selected for sync, a configured secret
+store, and an inbox registry exporting `supportsAsyncInboxStore`. The provider
+skips registration on older synchronous hosts. Deploy the complete matching
+templates and initialize sync history before enabling the host's cloud agent
+trial. The host controls OAuth configuration, Dot dispatch, Muse polling and
+the instance agent switch. No additional public Convex endpoints are required.
+
+Private `mcp_*` tables hold grants, messages, read receipts, tool approvals,
+and issuer records outside workspace sync. Treat database backups as sensitive.
+The server commits pickup, one-time ticket consumption and reply receipts in
+mutations. Concurrent tool decisions compare the grant revision and retry
+only the decision callback. A transport failure leaves the outcome uncertain.
+
+A policy change, membership removal, workspace deletion or history replacement
+invalidates existing connections. Follow the history replacement procedure for
+every restore. Owners can read retained conversations after disconnecting.
+Erasing hides the selected history immediately, then removes payloads in
+bounded batches. An hourly sweep handles deleted users and workspaces.
+
+Run the isolated two-client regression with
+`OR3_SYNC_TEST_FILTER='agent inbox' bun run test:sync-hardening <cached-convex-local-backend>`.
+It exercises the provider against a disposable loopback backend without
+contacting a live OAuth provider or webhook destination.
 
 Auxiliary persistence is not part of the public Convex API. Background-job,
 notification, webhook, and rate-limit functions are registered as internal and
@@ -348,7 +375,7 @@ backend, including in a clean CI checkout.
 
 The `init` command installs the Convex backend into `convex/`:
 
-- `schema.ts` — full Convex schema (auth, sync, storage, admin, webhooks, rate limits, background jobs, connect)
+- `schema.ts` — full Convex schema (auth, sync, storage, admin, webhooks, rate limits, background jobs, connect, agent inbox)
 - `auth.config.ts` — Clerk JWT issuer configuration (`CLERK_ISSUER_URL`)
 - `authz.ts` — subject-bound identity, invite, and workspace authorization guards
 - `users.ts`, `workspaces.ts` — identity/account lookups and workspace lifecycle/membership functions
@@ -431,6 +458,7 @@ their declarations.
 | `src/runtime/server/background-jobs/convex-provider.ts` | Background job provider |
 | `src/runtime/server/rate-limit/convex-provider.ts` | Rate limit provider |
 | `src/runtime/server/notifications/emit.ts` | Notification emitter |
+| `src/runtime/server/mcp/convex-inbox-store.ts` | Cloud agent inbox adapter |
 | `src/runtime/server/connect/convex-connect-store.ts` | OR3 Connect persistence adapter |
 | `src/runtime/server/webhooks/convex-webhook-store.ts` | Webhook definition/delivery store |
 | `src/runtime/server/utils/convex-client.ts` | Convex HTTP client factory (admin-authenticated) |

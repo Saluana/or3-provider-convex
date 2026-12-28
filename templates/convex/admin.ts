@@ -633,6 +633,8 @@ export const softDeleteWorkspace = internalMutation({
 
         await ctx.db.patch(args.workspace_id, {
             deleted: true,
+            // A later restore must not reactivate old inbox bindings.
+            inbox_epoch: crypto.randomUUID(),
             deleted_at: args.deleted_at,
         });
 

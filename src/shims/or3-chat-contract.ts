@@ -251,3 +251,7 @@ export type WorkspaceSettingsStore<T = any, U = any, V = any, W = any, X = any> 
 export const WorkspaceSettingsStore: any = undefined;
 export type WorkspaceSummary<T = any, U = any, V = any, W = any, X = any> = any;
 export const WorkspaceSummary: any = undefined;
+
+export type Grant = any;
+export type InboxStore = any;
+export const registerInboxStore: any = undefined;

@@ -28,6 +28,25 @@ await cp(join(host, 'shared'), join(root, 'shared'), { recursive: true });
 await Bun.write(join(root, 'package.json'), JSON.stringify({ private: true, type: 'module', dependencies: { convex: '1.48.0' } }));
 await import('node:fs/promises').then(({ symlink }) => symlink(join(provider, 'node_modules'), join(root, 'node_modules')));
 await writeFile(join(root, 'convex/auth.config.ts'), 'export default { providers: [] };\n');
+// Do not copy inbox-only table references into the pre-inbox upgrade fixture.
+await writeFile(join(root, 'convex/inboxProbe.ts'), `
+import { internalMutation } from './_generated/server';
+import { v } from 'convex/values';
+export const agentFixture=internalMutation({args:{id:v.string(),change:v.string()},handler:async(ctx,args)=>{
+ const g=await ctx.db.query('mcp_grants').withIndex('by_key',q=>q.eq('id',args.id)).unique();
+ if(!g)throw Error('Missing test grant');
+ if(args.change==='age'){
+   const pending=g.pending;
+   if(!pending)throw Error('Missing test request');
+   const row=await ctx.db.query('mcp_turns').withIndex('by_request',q=>q.eq('agent',args.id).eq('request',pending)).unique();
+   if(!row)throw Error('Missing test turn');
+   await ctx.db.patch(row._id,{due:1,created:1});
+ }else if(args.change==='rejoin'){
+   await ctx.db.delete(g.member);
+   await ctx.db.insert('workspace_members',{user_id:g.owner,workspace_id:g.workspace,role:'editor',created_at:1});
+ }else if(args.change==='viewer')await ctx.db.patch(g.member,{role:'viewer'});
+}});
+`);
 await writeFile(join(root, 'convex/syncProbe.ts'), `
 import { internalMutation, internalQuery } from './_generated/server';
 import { v, getConvexSize } from 'convex/values';
@@ -592,6 +611,15 @@ try {
   const next={...req,page_token:page.nextPageToken};
   assert.equal((await invoke(f,'snapshot',{...next,...upgraded})).items.length,1);
   await assert.rejects(invoke(f,'snapshot',next),/OR3_EXPLORER_UPDATE_REQUIRED/);
+ });
+ await check('agent inbox survives retries and races across host clients', async () => {
+  const fixture=await client.mutation(anyApi.syncProbe.seed,{});
+  const qualificationFile=join(root,'inbox-qualification.json');
+  await writeFile(qualificationFile,JSON.stringify({url,adminKey,...fixture}),{mode:0o600});
+  const child=Bun.spawn(['node',join(provider,'node_modules/vitest/vitest.mjs'),'run','src/runtime/__tests__/convex-inbox.test.ts'],{cwd:provider,env:{...process.env,OR3_CANONICAL_HOST_ROOT:host,OR3_CONVEX_INBOX_QUALIFICATION_FILE:qualificationFile},stdout:'pipe',stderr:'pipe'});
+  const [stdout,stderr,code]=await Promise.all([new Response(child.stdout).text(),new Response(child.stderr).text(),child.exited]);
+  assert(!(stdout+stderr).includes(adminKey),'Inbox qualification output leaked credentials');
+  await writeFile(join(evidence,'inbox.log'),stdout+stderr);assert.equal(code,0,'Inbox qualification failed. See inbox.log');
  });
  await check('shipped direct and gateway readers qualify against this deployed backend', async () => {
   const f=await client.mutation(anyApi.syncProbe.seed,{});

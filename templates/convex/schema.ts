@@ -20,6 +20,7 @@
  */
 import { defineSchema, defineTable } from 'convex/server';
 import { v } from 'convex/values';
+import { inboxTables } from './inboxTables';
 import { requestUsageValidator } from './requestUsage';
 
 const titleSource = v.optional(v.union(
@@ -28,6 +29,7 @@ const titleSource = v.optional(v.union(
 ));
 
 export default defineSchema({
+    ...inboxTables,
     // ============================================================
     // AUTH TABLES
     // ============================================================
@@ -65,6 +67,7 @@ export default defineSchema({
      * Workspaces - team/organization containers for data isolation
      */
     workspaces: defineTable({
+        inbox_epoch: v.optional(v.string()),
         name: v.string(),
         description: v.optional(v.string()),
         owner_user_id: v.id('users'),
