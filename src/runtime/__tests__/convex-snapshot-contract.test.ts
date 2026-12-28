@@ -2001,3 +2001,31 @@ it("defers owned failures before limiting the pending queue and resets on a phas
   row.history_retry_at = now;
   expect((await list())[0].id).toBe(job_id);
 });
+
+it("previews bounded visible document prose without attachments, stale rows or synchronization", async () => {
+  const fixture = createFixture();
+  const read = () => (syncFunctions.readDocumentPreview as RegisteredFunction)._handler(fixture.ctx, {
+    workspace_id: "ws-1", actor_user_id: "user-1", document_id: "doc",
+  });
+  const text = (text: string) => ({type:"text", text});
+  const post: Row = { ...fixture.tables.threads[0]!, id:"doc", title:"a".repeat(240), post_type:"doc",
+    content: JSON.stringify({type:"doc", content:[
+      {type:"heading", content:[text("title")]},
+      {type:"image", attrs:{src:"secret"}, content:[text("secret")]},
+      {type:"paragraph", content:[{type:"embed", content:[text("secret")]}, text("b".repeat(1200))]},
+    ]}) };
+  fixture.tables.posts.push(post);
+  expect(await read()).toEqual({workspaceId:"ws-1", documentId:"doc", title:"a".repeat(200), excerpt:"title\n"+"b".repeat(894)});
+  expect(fixture.tables.sync_snapshot_sessions).toHaveLength(0);
+  for (const patch of [{deleted:true}, {post_type:"other"}, {meta:"broken"}, {content:"{"},
+    {workspace_id:"ws-2"}, {meta:JSON.stringify({"or3.workspace-item":{version:1, trashed_at:42}})}]) {
+    fixture.tables.posts[0] = {...post, ...patch};
+    expect(await read()).toBeNull();
+  }
+  fixture.tables.posts[0] = post;
+  fixture.tables.tombstones.push({_id:"t", workspace_id:"ws-1", table_name:"posts", pk:"doc",
+    clock:9, hlc:"9:0:d", op_id:uuidOp("t"), server_version:9, server_deleted_at:5});
+  expect(await read()).toBeNull();
+  fixture.tables.workspace_members.length = 0;
+  await expect(read()).rejects.toThrow(/Forbidden/);
+});

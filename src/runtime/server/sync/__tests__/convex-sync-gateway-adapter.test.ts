@@ -16,6 +16,7 @@ vi.mock('convex/server', () => ({
         sync: {
             pull: 'sync.pull',
             pullChecked: 'sync.pullChecked',
+            readDocumentPreview: 'sync.readDocumentPreview',
             explorerCapability: 'sync.explorerCapability',
             getHistoryIncarnation: 'sync.getHistoryIncarnation',
             watchChanges: 'sync.watchChanges',
@@ -43,7 +44,7 @@ vi.mock('~~/server/utils/webhooks/runtime', () => ({
     emitWebhookSystemHook: (...args: unknown[]) => emitWebhookSystemHookMock(...args),
 }));
 
-vi.mock('../../utils/convex-client', () => ({ getConvexClient: () => ({ mutation: (...args: unknown[]) => mutationMock(...args) }) }));
+vi.mock('../../utils/convex-client', () => ({ getConvexClient: () => ({ query: (...args: unknown[]) => queryMock(...args), mutation: (...args: unknown[]) => mutationMock(...args) }) }));
 
 const queryMock = vi.hoisted(() => vi.fn());
 const mutationMock = vi.hoisted(() => vi.fn());
@@ -96,6 +97,24 @@ describe('ConvexSyncGatewayAdapter', () => {
         runtimeConfig.sync.convexAdminKey = '';
         queryMock.mockReset();
         mutationMock.mockReset();
+    });
+
+    it('binds previews to the session and rejects late or mismatched responses', async () => {
+        const adapter = new ConvexSyncGatewayAdapter();
+        const controller = new AbortController();
+        const input = { workspaceId: 'ws-1', documentId: 'doc', principalId: 'owner', signal: controller.signal };
+        resolveSessionContextMock.mockResolvedValue({ authenticated: true, user: { id: 'other' } });
+        expect(await adapter.readDocumentPreview(makeEvent(), input)).toBeNull();
+        expect(queryMock).not.toHaveBeenCalled();
+        resolveSessionContextMock.mockResolvedValue({ authenticated: true, user: { id: 'owner' } });
+        const preview = { workspaceId: 'ws-1', documentId: 'doc', title: 'Title', excerpt: 'Body' };
+        queryMock.mockResolvedValueOnce({ ...preview, workspaceId: 'ws-2' }).mockResolvedValueOnce(preview);
+        expect(await adapter.readDocumentPreview(makeEvent(), input)).toBeNull();
+        expect(await adapter.readDocumentPreview(makeEvent(), input)).toEqual(preview);
+        expect(queryMock).toHaveBeenCalledWith('sync.readDocumentPreview',
+            { workspace_id: 'ws-1', actor_user_id: 'owner', document_id: 'doc' });
+        queryMock.mockImplementationOnce(() => { controller.abort(); return preview; });
+        await expect(adapter.readDocumentPreview(makeEvent(), input)).rejects.toMatchObject({ name: 'AbortError' });
     });
 
     it('negotiates Explorer with the selected workspace and preserves the update boundary', async () => {

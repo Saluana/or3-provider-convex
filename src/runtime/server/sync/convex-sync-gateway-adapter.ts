@@ -255,6 +255,23 @@ export class ConvexSyncGatewayAdapter implements SyncGatewayAdapter {
         retainedStorageMetadata: 'v1',
     } as const;
 
+    async readDocumentPreview(event: H3Event, input: {
+        workspaceId: string; principalId: string; documentId: string; signal: AbortSignal;
+    }) {
+        const { workspaceId, principalId, documentId, signal } = input;
+        signal.throwIfAborted();
+        const session = await resolveSessionContext(event);
+        if (!session.authenticated || session.user?.id !== principalId) return null;
+        signal.throwIfAborted();
+        const preview = await getConvexClient(signal).query(internalApi.sync.readDocumentPreview, {
+            workspace_id: toWorkspaceId(workspaceId), actor_user_id: principalId as Id<'users'>,
+            document_id: documentId,
+        });
+        signal.throwIfAborted();
+        if (preview?.workspaceId !== workspaceId || preview.documentId !== documentId) return null;
+        return { workspaceId, documentId, title: preview.title, excerpt: preview.excerpt };
+    }
+
     async readChatHistory(actor: CanonicalHistoryActor, query: CanonicalChatQuery, signal?: AbortSignal): Promise<CanonicalChatReadResult> {
         validateCanonicalChatQuery(query); signal?.throwIfAborted();
         const result = await getConvexClient().query(internalApi.sync.readChatHistory, {

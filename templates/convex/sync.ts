@@ -33,8 +33,9 @@ import { ConvexError, v, convexToJson, type Value, type Infer } from 'convex/val
 import { makeFunctionReference } from 'convex/server';
 import schema from './schema';
 import { recordRetainedStorage } from './storageUsage';
+import { isVisibleWorkspaceItem } from './syncContract/shared/posts/workspace_item';
 import { mutation, query, internalMutation, internalQuery, type MutationCtx, type QueryCtx } from './_generated/server';
-import type { Id, TableNames } from './_generated/dataModel';
+import type { Doc, Id, TableNames } from './_generated/dataModel';
 import { getPkField } from './tableMetadata';
 import { requireActiveWorkspace, requireWorkspaceRole } from './authz';
 import { SYNC_HISTORY_GC_POLICY, computePullRetention } from './syncHistoryGcPolicy';
@@ -846,7 +847,7 @@ function pushStoredDefect(op: SyncOperation, receipt: Awaited<ReturnType<typeof 
     return fault(source, reason, !replaces);
 }
 
-async function currentWinner(ctx: MutationCtx, workspaceId: Id<'workspaces'>, tableName: string, pk: string): Promise<CurrentWinner | undefined> {
+async function currentWinner(ctx: QueryCtx | MutationCtx, workspaceId: Id<'workspaces'>, tableName: string, pk: string): Promise<CurrentWinner | undefined> {
     const table = TABLE_INDEX_MAP[tableName]!;
     const row = await (ctx.db.query(table.table as TableNames) as any)
         .withIndex(table.indexName, (q: any) => q.eq('workspace_id', workspaceId).eq(getPkField(tableName), pk)).first();
@@ -1568,6 +1569,38 @@ async function requireCanonicalGenerationActor(
     }
     return membership.role;
 }
+
+/** Read only ordinary prose from the current visible document. Never follow embedded assets. */
+export const readDocumentPreview = internalQuery({
+    args: { workspace_id: v.id('workspaces'), actor_user_id: v.id('users'), document_id: v.string() },
+    handler: async (ctx, args) => {
+        await requireCanonicalGenerationActor(ctx, args.workspace_id, args.actor_user_id, SYNC_READ_ROLES);
+        if (!args.document_id || args.document_id.length > 200) return null;
+        const winner = await currentWinner(ctx, args.workspace_id, 'posts', args.document_id);
+        if (winner?.kind !== 'put') return null;
+        const post = winner.payload as Doc<'posts'>;
+        if (post.id !== args.document_id || post.post_type !== 'doc' ||
+            !isVisibleWorkspaceItem(post) || typeof post.content !== 'string') return null;
+        let doc;
+        try { doc = JSON.parse(post.content); } catch { return null; }
+        if (doc?.type !== 'doc' || !Array.isArray(doc.content)) return null;
+        let excerpt = '';
+        for (const block of doc.content) {
+            if (!['paragraph', 'heading'].includes(block?.type) || !Array.isArray(block.content)) continue;
+            let line = '';
+            for (const node of block.content) {
+                if (node?.type === 'text' && typeof node.text === 'string') line += node.text.slice(0, 900 - line.length);
+                if (line.length >= 900) break;
+            }
+            if (line.trim()) excerpt = (excerpt ? excerpt + '\n' + line : line).slice(0, 900);
+            if (excerpt.length >= 900) break;
+        }
+        return excerpt.trim() ? {
+            workspaceId: args.workspace_id, documentId: args.document_id,
+            title: typeof post.title === 'string' ? post.title.slice(0, 200) : '', excerpt,
+        } : null;
+    },
+});
 
 /** Internal service read: current membership, materialized rows, one snapshot. */
 export const readChatHistory = internalQuery({
