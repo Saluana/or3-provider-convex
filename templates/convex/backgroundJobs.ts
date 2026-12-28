@@ -1129,7 +1129,7 @@ async function readJobControl(ctx: QueryCtx | MutationCtx, jobId: Id<'background
  * Lifecycle, output, tool state and usage changes advance it in the same mutation.
  */
 async function patchJob(ctx: MutationCtx, jobId: Id<'background_jobs'>, patch: Record<string, any>) {
-    if ('history_phase' in patch && !('history_retry_at' in patch)) {
+    if (patch.history_phase !== undefined && !('history_retry_at' in patch)) {
         const current = await ctx.db.get(jobId);
         if (current?.history_phase !== patch.history_phase) {
             patch.history_retry_at = patch.history_phase === 'admission_pending' ||
