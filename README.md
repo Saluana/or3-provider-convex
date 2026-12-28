@@ -961,3 +961,7 @@ Failed admission or finalization retries use a durable indexed deadline. The min
 ### Document previews
 
 The gateway can read a live document preview for the signed-in workspace member. A single internal query checks membership and the winning record, excludes Trash, and returns up to 200 title characters and 900 characters of paragraph or heading text. Embedded files and nested nodes are omitted. It creates no sync or snapshot state.
+
+### Delegated generation history
+
+The gateway advertises `delegationTerminalHistory: 'v1'`. The finalization transaction checks the expected workspace revision and any requirement that the parent thread still be unavailable. A changed precondition requests a retry without writing a receipt. Once committed, the same terminal payload replays even if these conditions change. A deleted thread settles as superseded.

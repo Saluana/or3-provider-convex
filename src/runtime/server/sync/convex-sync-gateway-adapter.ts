@@ -73,6 +73,9 @@ function parseRequiredHistoryAdmission(input: unknown): ChatGenerationAdmissionE
 
 function normalizeHistoryFailure(error: unknown): never {
     const data = error && typeof error === 'object' && 'data' in error ? error.data : undefined;
+    if (data && typeof data === 'object' && 'code' in data && data.code === 'ERR_DELEGATION_HISTORY_REVISION') {
+        throw Object.assign(historyFailure(data.code, 'Canonical history changed during finalization', error), { retryable: true });
+    }
     if (data && typeof data === 'object' && 'code' in data && typeof data.code === 'string' &&
         ['VALIDATION_ERROR', 'FORBIDDEN', 'CONFLICT', 'SUPERSEDED', 'TOOL_RESULT_UNAVAILABLE'].includes(data.code)) {
         throw historyFailure(data.code, error instanceof Error ? error.message : 'Background history rejected', error);
@@ -249,6 +252,7 @@ export class ConvexSyncGatewayAdapter implements SyncGatewayAdapter {
         historyIncarnation: 'v1',
         historyRetention: 'snapshot-v1',
         backgroundGenerationHistory: 'v1',
+        delegationTerminalHistory: 'v1',
         canonicalChatHistory: 'v1',
         projectOwnership: 'v1',
         workspaceItems: 'v1',
@@ -274,7 +278,7 @@ export class ConvexSyncGatewayAdapter implements SyncGatewayAdapter {
 
     async readChatHistory(actor: CanonicalHistoryActor, query: CanonicalChatQuery, signal?: AbortSignal): Promise<CanonicalChatReadResult> {
         validateCanonicalChatQuery(query); signal?.throwIfAborted();
-        const result = await getConvexClient().query(internalApi.sync.readChatHistory, {
+        const result = await getConvexClient(signal).query(internalApi.sync.readChatHistory, {
             workspace_id: toWorkspaceId(actor.workspaceId), actor_user_id: actor.userId as Id<'users'>, query,
         }) as CanonicalChatReadResult;
         signal?.throwIfAborted(); return result;
@@ -365,13 +369,16 @@ export class ConvexSyncGatewayAdapter implements SyncGatewayAdapter {
         if (actor.workspaceId !== admission.workspaceId) {
             throw historyFailure('VALIDATION_ERROR', 'Invalid background history workspace');
         }
+        // Preconditions change across retries. Only the terminal payload owns the receipt.
+        const { expectedWorkspaceRevision: _revision, onlyIfThreadUnavailable: _thread, ...snapshot } = input.snapshot;
         return await getConvexClient().mutation(internalApi.sync.finalizeChatGeneration, {
+            thread_id: admission.threadId,
             workspace_id: toWorkspaceId(admission.workspaceId),
             actor_user_id: actor.userId as Id<'users'>,
             generation_id: admission.generationId,
             message_id: admission.messageId,
             admission_clock: admission.assistantMessage.clock,
-            fingerprint: fingerprint(input),
+            fingerprint: fingerprint({ admission: input.admission, snapshot }),
             device_id: backgroundHistoryDeviceId(admission.generationId),
             op_id: backgroundHistoryOpId(admission, 'finalize'),
             snapshot: input.snapshot,

@@ -1984,6 +1984,7 @@ export const admitChatGeneration = internalMutation({
 /** Atomically commits a terminal snapshot if this generation still owns the row. */
 export const finalizeChatGeneration = internalMutation({
     args: {
+        thread_id: v.optional(v.string()),
         workspace_id: v.id('workspaces'),
         actor_user_id: v.id('users'),
         generation_id: v.string(),
@@ -2011,6 +2012,23 @@ export const finalizeChatGeneration = internalMutation({
                 : { status: 'superseded' as const, reason: receipt.outcome };
         }
 
+        const expected = args.snapshot?.expectedWorkspaceRevision;
+        const unavailableOnly = args.snapshot?.onlyIfThreadUnavailable;
+        const retry = () => new ConvexError({
+            code: 'ERR_DELEGATION_HISTORY_REVISION', message: 'Canonical history changed during finalization',
+        });
+        if (expected !== undefined) {
+            if (typeof expected !== 'string' || expected.length > 16 || !/^(0|[1-9][0-9]*)$/.test(expected)) {
+                throw new ConvexError({ code: 'VALIDATION_ERROR', message: 'Invalid terminal workspace revision' });
+            }
+            const counter = await ctx.db.query('server_version_counter')
+                .withIndex('by_workspace', q => q.eq('workspace_id', args.workspace_id)).first();
+            if (String(counter?.value ?? 0) !== expected) throw retry();
+        }
+        if (unavailableOnly !== undefined && unavailableOnly !== true) {
+            throw new ConvexError({ code: 'VALIDATION_ERROR', message: 'Invalid thread precondition' });
+        }
+
         const current = await ctx.db
             .query('messages')
             .withIndex('by_workspace_id', (q: any) =>
@@ -2020,11 +2038,18 @@ export const finalizeChatGeneration = internalMutation({
         const data = current?.data && typeof current.data === 'object'
             ? current.data as Record<string, unknown>
             : {};
-        const reason = !current
+        // Older callers do not supply thread_id. Use the message's original scope in that case.
+        const threadId = args.thread_id ?? current?.thread_id;
+        const thread = threadId ? await currentWinner(ctx, args.workspace_id, 'threads', threadId) : undefined;
+        const threadUnavailable = thread?.kind !== 'put';
+        if (unavailableOnly && !threadUnavailable) throw retry();
+        const reason = threadUnavailable && threadId
+            ? 'deleted'
+            : !current
             ? 'missing'
             : current.deleted
               ? 'deleted'
-              : data.generation_id !== args.generation_id
+              : current.thread_id !== threadId || data.generation_id !== args.generation_id
                 ? 'newer_generation'
                 : current.clock !== args.admission_clock
                   ? 'edited'
