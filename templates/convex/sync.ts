@@ -2828,10 +2828,11 @@ export const pullChecked = mutation({
         requireHistoryCapability(args);
         const historyIncarnation = await readHistory(ctx);
         const { head, retention } = await pullRetentionForWorkspace(ctx, args.workspace_id, args.cursor);
-        if (args.history_incarnation !== historyIncarnation || retention.requiresSnapshot) return {
+        const rebuild = () => ({
             historyIncarnation, changes: [], unavailable: [], nextCursor: args.cursor, hasMore: false,
             ...retention, requiresSnapshot: true,
-        };
+        });
+        if (args.history_incarnation !== historyIncarnation || retention.requiresSnapshot) return rebuild();
         if (!Number.isSafeInteger(args.limit) || args.limit < 1) throw new Error('Invalid pull limit');
         const limit = Math.min(args.limit, MAX_PULL_LIMIT);
         const budget = newSyncReadBudget();
@@ -2841,8 +2842,12 @@ export const pullChecked = mutation({
         // Include metadata lookahead, preventing a duplicated boundary version from disappearing.
         for (const row of page.rows) {
             if (!Number.isSafeInteger(row.server_version) || row.server_version <= previous || row.server_version > head) throw new Error('Sync coverage version failure');
+            if (row.server_version !== previous + 1) return rebuild();
             previous = row.server_version;
         }
+        // Only an exhausted iterator proves a missing tail. A byte-limited page
+        // may legitimately stop short. Check before filtering or retaining evidence.
+        if (!page.hasMore && previous !== head) return rebuild();
         const changes = [], unavailable = [];
         let nextCursor = args.cursor, consumed = 0, bytes = 0;
         for (const row of page.rows.slice(0, limit)) {
@@ -3017,19 +3022,24 @@ async function gcChangeLogPage(ctx: MutationCtx, args: { workspace_id: Id<'works
     }
     const batchSize = args.batch_size ?? 100;
     state ??= await collectSyncState(ctx, args.workspace_id, args.retention_seconds, batchSize, budget);
+    // Re-read the oldest retained row on every transaction. A continuation
+    // cursor (including one from an older deployment) cannot skip a barrier.
     const page = await readSyncBatch(ctx.db.query('change_log')
-        .withIndex('by_workspace_version', (q) => q.eq('workspace_id', args.workspace_id).gt('server_version', startCursor))
+        .withIndex('by_workspace_version', (q) => q.eq('workspace_id', args.workspace_id))
         .order('asc'), batchSize + 1, budget);
-    const scanned = page.rows.slice(0, batchSize);
     const cutoff = nowSec() - args.retention_seconds;
     let purged = 0;
-    for (const change of scanned) {
-        if (change.server_version <= state.minimumVersion && change.created_at < cutoff) {
-            await ctx.db.delete(change._id);
-            purged += 1;
+    let nextCursor = startCursor;
+    for (const change of page.rows.slice(0, batchSize)) {
+        if (!Number.isSafeInteger(change.server_version) || change.server_version <= 0 ||
+            !(change.server_version <= state.minimumVersion && change.created_at < cutoff)) {
+            return { purged, hasMore: state.hasMore, nextCursor, disabled: false };
         }
+        await ctx.db.delete(change._id);
+        nextCursor = change.server_version;
+        purged++;
     }
-    return { purged, hasMore: page.rows.length > batchSize || page.hasMore || state.hasMore, nextCursor: scanned.at(-1)?.server_version ?? startCursor, disabled: false };
+    return { purged, hasMore: page.rows.length > batchSize || page.hasMore || state.hasMore, nextCursor, disabled: false };
 }
 
 export const gcChangeLog = internalMutation({

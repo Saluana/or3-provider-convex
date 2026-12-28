@@ -1821,3 +1821,38 @@ describe("Convex materialized snapshot contract", () => {
     }
   });
 });
+
+describe('physical history continuity', () => {
+  const rows = () => [1, 2, 3, 4, 5].map(version => ({
+    _id: 'log-' + version, workspace_id: 'ws-1', server_version: version,
+    table_name: 'kv', pk: 'a', op: 'put', device_id: 'test', created_at: 1,
+    payload: { id: 'a', name: 'a', clock: version, created_at: 1, updated_at: 1 },
+    clock: version, hlc: version + ':0:dev', op_id: uuidOp('write' + version),
+  }));
+  const pull = (syncFunctions.pullChecked as RegisteredFunction)._handler;
+  it.each([2, 3, 5])('requests a snapshot at the original cursor for missing physical version %i', async missing => {
+    const {ctx,tables} = createFixture();
+    tables.change_log = rows().filter(row => row.server_version !== missing);
+    for (const limit of [5, missing - 1]) {
+      expect(await pull(ctx, { workspace_id: 'ws-1', cursor: 1, tables: ['threads'], limit }))
+        .toMatchObject({ changes: [], unavailable: [], requiresSnapshot: true, nextCursor: 1, hasMore: false });
+    }
+    expect(tables.sync_unavailable_records).toEqual([]);
+  });
+  it('advances filtered coverage and respects a bounded lookahead', async () => {
+    const {ctx,tables} = createFixture();
+    tables.change_log = rows();
+    expect(await pull(ctx, {workspace_id:'ws-1', cursor:1, limit:1, tables:['threads']}))
+      .toMatchObject({changes:[], requiresSnapshot:false, nextCursor:2, hasMore:true});
+  });
+  it('deletes only the eligible prefix even on resumed maintenance', async () => {
+    const {ctx,tables} = createFixture();
+    tables.change_log = rows();
+    tables.change_log[1]!.created_at = Math.floor(Date.now()/1000);
+    const gc = (syncFunctions.gcChangeLog as RegisteredFunction)._handler;
+    const args = {workspace_id:'ws-1', retention_seconds:3600, batch_size:1};
+    expect(await gc(ctx,args)).toMatchObject({purged:1, hasMore:true, nextCursor:1});
+    expect(await gc(ctx,{...args,cursor:3})).toMatchObject({purged:0, hasMore:false});
+    expect(tables.change_log.map(row=>row.server_version)).toEqual([2,3,4,5]);
+  });
+});
