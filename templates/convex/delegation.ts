@@ -70,7 +70,7 @@ export const beginDispatch = internalMutation({
         const sequence = (row.execution.delegationDispatchSequence ?? 0) + 1;
         if (!Number.isSafeInteger(sequence) || sequence < 1) return null;
         const dispatch = { version: 1, state: 'started', sequence };
-        await patchJob(ctx, job, { execution: { ...row.execution, delegationDispatch: dispatch,
+        await patchJob(ctx, row, { execution: { ...row.execution, delegationDispatch: dispatch,
             delegationDispatchSequence: sequence }, last_activity_at: Date.now() });
         return dispatch;
     },
@@ -85,7 +85,7 @@ export const commitDispatch = internalMutation({
             execution.delegationDispatchSequence !== sequence || row.execution.delegationDispatchSequence !== sequence ||
             row.execution.delegationDispatch?.version !== 1 || row.execution.delegationDispatch.state !== 'started' ||
             row.execution.delegationDispatch.sequence !== sequence) return false;
-        await patchJob(ctx, job, { execution, tool_calls: calls, last_activity_at: Date.now() });
+        await patchJob(ctx, row, { execution, tool_calls: calls, last_activity_at: Date.now() });
         return true;
     },
 });
@@ -102,7 +102,7 @@ export const park = internalMutation({
             wait?.expiredAt !== undefined || !validWait({ ...row, execution, delegation_deadline: wait?.deadlineAt }) ||
             wait.children.some((child: any) => child.jobId !== undefined) || wait.deadlineAt <= Date.now() ||
             await parentValidity(ctx, row) !== 'valid' || !await room(ctx, row, limits, true)) return false;
-        await patchJob(ctx, job, { ...release, execution, tool_calls: calls, last_activity_at: Date.now(),
+        await patchJob(ctx, row, { ...release, execution, tool_calls: calls, last_activity_at: Date.now(),
             delegation_deadline: wait.deadlineAt, delegation_due: Math.min(wait.nextCheckAt, wait.deadlineAt) });
         return true;
     },
@@ -132,7 +132,7 @@ export const claim = internalMutation({
             return null;
         }
         const patch = { lease_owner: owner, lease_expires_at: expires, delegation_due: expires, last_activity_at: now };
-        await patchJob(ctx, row._id, patch);
+        await patchJob(ctx, row, patch);
         return projectJob({ ...row, ...patch });
     },
 });
@@ -144,9 +144,9 @@ async function quarantineJob(ctx: MutationCtx, row: Job) {
     for (const child of children) {
         if (child.status === 'streaming' && child.user_id === row.user_id &&
             child.execution?.workspaceId === row.execution?.workspaceId)
-            await patchJob(ctx, child._id, { ...release, ...stopped(child) });
+            await patchJob(ctx, child, { ...release, ...stopped(child) });
     }
-    await patchJob(ctx, row._id, { ...release, delegation_due: undefined,
+    await patchJob(ctx, row, { ...release, delegation_due: undefined,
         execution: { ...row.execution, delegationQuarantinedAt: Date.now() } });
     console.warn('[background-jobs] Invalid delegation checkpoint', row._id);
 }
@@ -228,7 +228,7 @@ export const admit = internalMutation({
         children[args.index] = { ...item, jobId };
         const delegationWait = { ...wait, children, revision: wait.revision + 1 };
         if (new TextEncoder().encode(JSON.stringify(delegationWait)).length > 256 * 1024) throw Error('Checkpoint too large');
-        await patchJob(ctx, parent._id, { execution: { ...execution, delegationWait }, last_activity_at: now });
+        await patchJob(ctx, parent, { execution: { ...execution, delegationWait }, last_activity_at: now });
         return { status: 'admitted', jobId, replayed: false };
     },
 });
@@ -260,7 +260,7 @@ export const commit = internalMutation({
                 throw Error('Delegation outcome is not confirmed');
         }
         const due = wait.expiredAt === undefined ? Math.min(wait.nextCheckAt, wait.deadlineAt) : wait.nextCheckAt;
-        await patchJob(ctx, parent._id, { ...release, delegation_due: due,
+        await patchJob(ctx, parent, { ...release, delegation_due: due,
             execution: { ...parent.execution, delegationWait: wait }, last_activity_at: Date.now() });
         return true;
     },
@@ -275,7 +275,7 @@ export const stopInvalid = internalMutation({
         const status = args.denied ? 'invalid' : await parentValidity(ctx, parent);
         if (status !== 'invalid') return status;
         // Keep this coordinator's lease so it can immediately stop linked children.
-        await patchJob(ctx, args.job, stopped(parent));
+        await patchJob(ctx, parent, stopped(parent));
         return 'stopped';
     },
 });
@@ -305,11 +305,11 @@ export const stopChildren = internalMutation({
                 row._id === item.jobId && item.threadId === row.thread_id && item.assistantMessageId === row.message_id)))
             throw Error('Invalid delegation child links');
         for (const child of linked) {
-            if (child.status === 'streaming') await patchJob(ctx, child._id, { ...release, ...stopped(child) });
+            if (child.status === 'streaming') await patchJob(ctx, child, { ...release, ...stopped(child) });
         }
         if (!args.expired && args.receipt && await terminalSettled(ctx, parent, args.receipt)) {
             const { delegationWait, delegationTerminalProjection, ...finished } = execution;
-            await patchJob(ctx, parent._id, { ...clear, execution: finished, last_activity_at: now });
+            await patchJob(ctx, parent, { ...clear, execution: finished, last_activity_at: now });
             return 'settled';
         }
         const nextCheckAt = now + 5000;
@@ -318,7 +318,7 @@ export const stopChildren = internalMutation({
         const delegationWait = { ...wait, children, revision: wait.revision + 1, nextCheckAt,
             ...(args.expired ? { expiredAt: now } : {}) };
         const staged = !args.expired && args.project && await stageTerminal(ctx, parent, linked);
-        await patchJob(ctx, args.job, { ...release, last_activity_at: now, delegation_due: nextCheckAt,
+        await patchJob(ctx, parent, { ...release, last_activity_at: now, delegation_due: nextCheckAt,
             ...(staged && { tool_calls: staged.calls }),
             execution: { ...execution, delegationWait, ...(staged && { delegationTerminalProjection: staged.projection }) } });
         return 'pending';
@@ -339,7 +339,7 @@ export const resume = internalMutation({
             await workspaceRevision(ctx, parent) !== args.sync_revision ||
             await parentValidity(ctx, parent) !== 'valid') return 'not-owned';
         if (!await room(ctx, parent, args.limits)) return 'capacity';
-        await patchJob(ctx, args.job, { ...clear, execution: args.execution, tool_calls: args.calls, last_activity_at: Date.now() });
+        await patchJob(ctx, parent, { ...clear, execution: args.execution, tool_calls: args.calls, last_activity_at: Date.now() });
         return 'resumed';
     },
 });

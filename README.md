@@ -703,7 +703,11 @@ Deploy the matching generated backend along with the rebuilt provider. The
 internal query checks indexed bucket existence in one transaction, reading at
 most one record per bucket to avoid large-snapshot read limits; its count may
 be a lower bound, but zero means no blockers. A missing backend function fails
-closed. Dashboard restarts never deploy backend changes.
+closed. With the host's explicit persisted-delegation option, indexed lease
+deadlines let saved waits and unleased terminal deliveries survive restart.
+Ordinary jobs and live or incomplete leases still block it. Existing jobs
+without a marker retain conservative behavior. Dashboard restarts never
+deploy backend changes.
 
 History delivery and cleanup also stop at a per-bucket byte budget, while keeping
 the existing row caps for small jobs. This prevents large retained snapshots

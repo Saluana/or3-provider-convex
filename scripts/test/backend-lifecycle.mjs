@@ -149,12 +149,24 @@ try {
             // exceed the transaction byte limit and prevent any restart wait.
             const ids = [];
             for (let i = 0; i < 24; i++) {
-                const id = await jobs.createJob({ userId: 'large-history', threadId: 'large-history', messageId: String(i), model: 'fixture' });
+                const id = await jobs.createJob({ userId: 'large-history', threadId: 'large-history',
+                    messageId: String(i), model: 'fixture', generationId: 'generation-' + i,
+                    execution: { version: 1, workspaceId: 'drain-workspace', body: {}, delegationRecoveryPolicy: 'v1' },
+                });
                 await jobs.saveTerminalSnapshot(id, { status: 'complete', content: 'x'.repeat(800000), reasoning: '', completedAt: Date.now() });
                 ids.push(id);
                 await Bun.sleep(400); // Stay below the disposable backend's write-rate quota.
             }
             assert((await jobs.getShutdownBlockerCount()) > 0);
+            // The host explicitly permits unleased, retained delegation history.
+            // Resolving that question by scanning the payloads would read >16 MiB.
+            const optedIn = { allowPersistedDelegation: true };
+            assert.equal(await jobs.getShutdownBlockerCount(optedIn), 0);
+            const ordinary = await jobs.createJob({ userId: 'owner', threadId: 'thread', messageId: 'blocked', model: 'fixture' });
+            await jobs.saveTerminalSnapshot(ordinary, { status: 'complete', content: 'pending', reasoning: '', completedAt: Date.now() });
+            assert.equal(await jobs.getShutdownBlockerCount(optedIn), 1);
+            await jobs.setHistoryPhase(ordinary, 'committed');
+            assert.equal(await jobs.getShutdownBlockerCount(optedIn), 0);
             const pending = await jobs.getPendingHistoryJobs(100);
             assert(pending.length > 0 && pending.length <= ids.length);
             assert(pending.every(job => ids.includes(job.id)));

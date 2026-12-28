@@ -39,7 +39,7 @@ const db = {
             withIndex(index: string, build: (q: any) => unknown) {
                 const q = {
                     eq(key: string, value: unknown) { matching = matching.filter(row => row[key] === value); return q; },
-                    gt(key: string, value: unknown) { matching = matching.filter(row => value === undefined && row[key] !== undefined); return q; },
+                    gt(key: string, value: unknown) { matching = matching.filter(row => value === undefined ? row[key] !== undefined : row[key] > (value as number)); return q; },
                     lte(key: string, value: number) { matching = matching.filter(row => row[key] <= value); return q; },
                 };
                 build(q);
@@ -149,8 +149,10 @@ it('reclaims waits separately, rejects stale coordinators and defers only the fe
     expect(await provider.getShutdownBlockerCount!({ allowPersistedDelegation: true })).toBe(0);
     await claim();
     expect(await claim('other')).toBeNull();
+    expect(parent().restart_after).toBe(parent().lease_expires_at);
     expect(await provider.getShutdownBlockerCount!({ allowPersistedDelegation: true })).toBe(1);
     vi.setSystemTime(Date.now() + 31000);
+    expect(await provider.getShutdownBlockerCount!({ allowPersistedDelegation: true })).toBe(0);
     expect((await claim('other'))?.id).toBe('parent');
     expect(await provider.admitDelegationChild!(input)).toEqual({ status: 'not-owned' });
     expect(await provider.stopInvalidDelegationWait!({ ...fence, leaseOwner: 'other' })).toBe('valid');
@@ -257,4 +259,11 @@ it('quarantines a damaged persisted wait and stops only its linked child', async
     expect((await provider.getPendingHistoryJobs!(1)).map(job => job.id)).toEqual([id]);
     expect(await claim('next')).toBeNull();
     expect(await provider.claimNextJob!('worker', Date.now(), Date.now() + 30000)).toBeNull();
+});
+
+it('does not treat an unmarked terminal wait as idle during upgrade', async () => {
+    await park();
+    Object.assign(parent(), { status: 'aborted', history_phase: 'committed' });
+    delete parent().restart_after;
+    expect(await provider.getShutdownBlockerCount!({ allowPersistedDelegation: true })).toBe(1);
 });
