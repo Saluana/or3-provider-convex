@@ -141,7 +141,7 @@ export function throwAsConvexServiceUnavailable(
     statusMessage: string
 ): never {
     const data = error && typeof error === 'object' && 'data' in error ? error.data : undefined;
-    if (data && typeof data === 'object' && 'code' in data && typeof data.code === 'string' && data.code.startsWith('OR3_SYNC_')) {
+    if (data && typeof data === 'object' && 'code' in data && typeof data.code === 'string' && (data.code.startsWith('OR3_SYNC_') || data.code === 'OR3_EXPLORER_UPDATE_REQUIRED')) {
         const statusCode = 'statusCode' in data && typeof data.statusCode === 'number' ? data.statusCode : 503;
         throw createError({ statusCode, statusMessage: data.code, data });
     }

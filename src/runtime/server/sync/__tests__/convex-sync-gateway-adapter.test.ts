@@ -16,6 +16,7 @@ vi.mock('convex/server', () => ({
         sync: {
             pull: 'sync.pull',
             pullChecked: 'sync.pullChecked',
+            explorerCapability: 'sync.explorerCapability',
             getHistoryIncarnation: 'sync.getHistoryIncarnation',
             watchChanges: 'sync.watchChanges',
             queryCanonicalStorage: 'sync.queryCanonicalStorage',
@@ -95,6 +96,18 @@ describe('ConvexSyncGatewayAdapter', () => {
         runtimeConfig.sync.convexAdminKey = '';
         queryMock.mockReset();
         mutationMock.mockReset();
+    });
+
+    it('negotiates Explorer with the selected workspace and preserves the update boundary', async () => {
+        const adapter = new ConvexSyncGatewayAdapter();
+        queryMock.mockResolvedValueOnce('v1').mockResolvedValueOnce('future');
+        const scope = { workspaceId: 'ws-1' };
+        expect(await adapter.getExplorerCapability(makeEvent(), scope)).toBe('v1');
+        expect(queryMock).toHaveBeenCalledWith('sync.explorerCapability', {workspace_id:'ws-1'});
+        expect(await adapter.getExplorerCapability(makeEvent(), scope)).toBeUndefined();
+        const data = {code:'OR3_EXPLORER_UPDATE_REQUIRED', statusCode:426, requiredCapability:'v1'};
+        mutationMock.mockRejectedValueOnce(Object.assign(new Error('update'), { data }));
+        await expect(adapter.pull(makeEvent(), {scope, cursor:0, limit:10})).rejects.toMatchObject({statusCode:426, data});
     });
 
     it('requires token for operational methods and returns 401 when missing', async () => {
