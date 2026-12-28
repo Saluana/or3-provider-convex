@@ -30,6 +30,7 @@ vi.mock('../../../utils/convex-api', () => ({
             saveTerminalSnapshot: 'backgroundJobs.saveTerminalSnapshot',
             completeAdmissionHistoryPhase: 'backgroundJobs.completeAdmissionHistoryPhase',
             setHistoryPhase: 'backgroundJobs.setHistoryPhase',
+            deferHistoryRetry: 'backgroundJobs.deferHistoryRetry',
             listPendingHistory: 'backgroundJobs.listPendingHistory',
         },
     },
@@ -48,6 +49,12 @@ describe('convex background job provider', () => {
     beforeEach(() => {
         query.mockReset();
         mutation.mockReset();
+    });
+
+    it('sends the owner and finite minimum delay to the retry queue', async () => {
+        await convexJobProvider.deferHistoryRetry!('job', 'owner', { minDelayMs: 45_000 });
+        expect(mutation).toHaveBeenCalledWith('backgroundJobs.deferHistoryRetry',
+            { job_id: 'job', user_id: 'owner', min_delay_ms: 45_000 });
     });
 
     it('completes admission without a separate status read', async () => {

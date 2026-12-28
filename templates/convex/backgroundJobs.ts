@@ -283,6 +283,7 @@ export const create = internalMutation({
                 ? { sync_provider_id: args.sync_provider_id }
                 : {}),
             history_phase: args.history_phase ?? 'ready',
+            ...(args.history_phase === 'admission_pending' ? { history_retry_at: now } : {}),
             chunks_received: 0,
             ...(args.tool_calls !== undefined
                 ? { tool_calls: args.tool_calls }
@@ -1079,51 +1080,35 @@ export const getShutdownBlockerCount = internalQuery({
 });
 
 /** Return a bounded page of canonical-history deliveries awaiting retry. */
+export const deferHistoryRetry = internalMutation({
+    args: { job_id: v.id('background_jobs'), user_id: v.string(), min_delay_ms: v.optional(v.number()) },
+    handler: async (ctx, args) => {
+        const job = await ctx.db.get(args.job_id);
+        if (!job || job.user_id !== args.user_id ||
+            (job.history_phase !== 'admission_pending' && job.history_phase !== 'finalization_pending')) return;
+        const delay = args.min_delay_ms ?? 0;
+        const minimum = job.execution?.delegationRecoveryPolicy === 'v1' ? 30_000 : 15_000;
+        const due = Date.now() + Math.max(minimum, Number.isFinite(delay) ? delay : 0);
+        await ctx.db.patch(job._id, { history_retry_at: Math.max(job.history_retry_at ?? 0, due) });
+    },
+});
+
 export const listPendingHistory = internalQuery({
     args: { limit: v.number() },
     handler: async (ctx, args) => {
         const limit = Math.max(1, Math.min(100, Math.floor(args.limit)));
-        const jobs = (
-            await Promise.all([
-                readJobBatch(ctx.db.query('background_jobs')
-                    .withIndex('by_history_phase', (q) =>
-                        q.eq('history_phase', 'admission_pending')
-                    ), limit),
-                readJobBatch(ctx.db.query('background_jobs')
-                    .withIndex('by_history_phase', (q) =>
-                        q.eq('history_phase', 'finalization_pending')
-                    ), limit),
-            ])
-        ).flat();
-        return jobs
-            .sort((left, right) => left.started_at - right.started_at)
+        const now = Date.now();
+        // Missing times on pre-upgrade jobs precede numeric values in this index.
+        // Apply the deadline before the batch limit so a failed job frees its slot.
+        const jobs = await Promise.all(['admission_pending', 'finalization_pending'].map(phase =>
+            readJobBatch(ctx.db.query('background_jobs').withIndex('by_history_retry', q =>
+                q.eq('history_phase', phase).lte('history_retry_at', now)), limit)
+        ));
+        return jobs.flat()
+            .sort((left, right) => (left.history_retry_at ?? left.started_at) -
+                (right.history_retry_at ?? right.started_at) || left.started_at - right.started_at)
             .slice(0, limit)
-            .map((job) => ({
-                id: job._id,
-                userId: job.user_id,
-                threadId: job.thread_id,
-                messageId: job.message_id,
-                model: job.model,
-                kind: job.kind,
-                status: job.status,
-                content: job.content,
-                reasoning: job.reasoning ?? '',
-                usage: readRequestUsage(job.usage),
-                generation_id: job.generation_id,
-                history_phase: job.history_phase,
-                sync_provider_id: job.sync_provider_id,
-                chunksReceived: job.chunks_received,
-                startedAt: job.started_at,
-                lastActivityAt: job.last_activity_at,
-                completedAt: job.completed_at,
-                error: job.error,
-                tool_calls: job.tool_calls,
-                workflow_state: job.workflow_state,
-                execution: job.execution,
-                leaseOwner: job.lease_owner,
-                leaseExpiresAt: job.lease_expires_at,
-                attempts: job.attempts,
-            }));
+            .map(projectJob);
     },
 });
 
@@ -1144,6 +1129,13 @@ async function readJobControl(ctx: QueryCtx | MutationCtx, jobId: Id<'background
  * Lifecycle, output, tool state and usage changes advance it in the same mutation.
  */
 async function patchJob(ctx: MutationCtx, jobId: Id<'background_jobs'>, patch: Record<string, any>) {
+    if (patch.history_phase !== undefined && !('history_retry_at' in patch)) {
+        const current = await ctx.db.get(jobId);
+        if (current?.history_phase !== patch.history_phase) {
+            patch.history_retry_at = patch.history_phase === 'admission_pending' ||
+                patch.history_phase === 'finalization_pending' ? Date.now() : undefined;
+        }
+    }
     await ctx.db.patch(jobId, patch);
     if (!['status', 'attempts', 'lease_owner', 'execution', 'content', 'reasoning', 'tool_calls',
         'workflow_state', 'usage', 'chunks_received'].some(key => key in patch)) return;

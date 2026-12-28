@@ -667,6 +667,7 @@ export default defineSchema({
         reasoning: v.optional(v.string()), // Accumulated model reasoning
         usage: v.optional(requestUsageValidator), // Last measured provider request
         generation_id: v.optional(v.string()), // Stable generation identity
+        history_retry_at: v.optional(v.number()),
         history_phase: v.optional(v.string()), // Canonical history phase
         sync_provider_id: v.optional(v.string()), // Canonical sync provider
         chunks_received: v.number(), // Progress tracking
@@ -685,6 +686,7 @@ export default defineSchema({
         .index('by_user', ['user_id'])
         .index('by_status', ['status'])
         .index('by_history_phase', ['history_phase'])
+        .index('by_history_retry', ['history_phase', 'history_retry_at'])
         .index('by_message', ['message_id'])
         .index('by_user_idempotency', ['user_id', 'idempotency_key']),
 

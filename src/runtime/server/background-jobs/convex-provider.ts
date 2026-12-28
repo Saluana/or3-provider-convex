@@ -260,6 +260,14 @@ export const convexJobProvider: BackgroundJobProvider = {
         );
     },
 
+    async deferHistoryRetry(jobId: string, userId: string, options?: { minDelayMs?: number }): Promise<void> {
+        const delay = options?.minDelayMs;
+        await getClient().mutation(internalApi.backgroundJobs.deferHistoryRetry, {
+            job_id: jobId, user_id: userId,
+            ...(typeof delay === 'number' && Number.isFinite(delay) ? { min_delay_ms: Math.max(0, delay) } : {}),
+        });
+    },
+
     async completeAdmissionHistoryPhase(jobId: string, userId: string): Promise<BackgroundJob | null> {
         const job = await getClient().mutation(internalApi.backgroundJobs.completeAdmissionHistoryPhase, {
             job_id: jobId as Id<'background_jobs'>, user_id: userId,

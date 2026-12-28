@@ -95,6 +95,7 @@ const INDEX_FIELDS: Record<string, string[]> = {
   by_history_order: ["workspace_id", "thread_id", "index", "order_key", "id"],
   by_workspace_thread: ["workspace_id", "thread_id"],
   by_op_id: ["op_id"],
+  by_history_retry: ["history_phase", "history_retry_at"],
   by_page: ["session_id", "table_index", "after_pk", "page_size", "chunk"],
 };
 
@@ -173,6 +174,7 @@ class MemoryQuery {
           const order = compareSyncTuple([row[field]], [value]);
           return op === "gt" ? order > 0 : op === "gte" ? order >= 0 : op === "lt" ? order < 0 : order <= 0;
         }
+        if (field === "history_retry_at" && row[field] === undefined) return op === "lte";
         if (op === "gt") return row[field] > (value as any);
         if (op === "gte") return row[field] >= (value as any);
         if (op === "lt") return row[field] < (value as any);
@@ -1966,4 +1968,36 @@ it.each(['streaming', 'aborted', 'error', 'complete'])('atomically settles pendi
   expect(row.history_phase).toBe(phase);
   row.history_phase='committed';
   expect(await complete('user-1')).toMatchObject({history_phase:'committed'});
+});
+
+it("defers owned failures before limiting the pending queue and resets on a phase change", async () => {
+  const fixture = createFixture();
+  const job_id = await createUsageJob(fixture);
+  const row = fixture.tables.background_jobs![0]!;
+  const defer = (user_id: string, min_delay_ms?: number) =>
+    (backgroundJobFunctions.deferHistoryRetry as RegisteredFunction)._handler(fixture.ctx, {job_id, user_id, min_delay_ms});
+  const list = () => (backgroundJobFunctions.listPendingHistory as RegisteredFunction)._handler(fixture.ctx, {limit:1});
+  await defer("user-1");
+  expect(row.history_retry_at).toBeUndefined();
+  row.history_phase = "admission_pending";
+  fixture.tables.background_jobs!.push({...row, _id:"next", started_at:row.started_at+1});
+  await defer("stranger");
+  expect((await list())[0].id).toBe(job_id);
+  const now = Date.now();
+  await defer("user-1", 60_000);
+  const deadline = row.history_retry_at;
+  expect(deadline).toBeGreaterThanOrEqual(now + 60_000);
+  await defer("user-1", -1);
+  expect(row.history_retry_at).toBe(deadline);
+  expect((await list())[0].id).toBe("next");
+  row.status = "aborted";
+  await (backgroundJobFunctions.completeAdmissionHistoryPhase as RegisteredFunction)._handler(fixture.ctx, {job_id, user_id:"user-1"});
+  expect(row.history_retry_at).toBeLessThanOrEqual(Date.now());
+  row.execution.delegationRecoveryPolicy = "v1";
+  await defer("user-1");
+  expect(row.history_retry_at).toBeGreaterThanOrEqual(now + 30_000);
+  fixture.tables.background_jobs!.pop();
+  expect(await list()).toEqual([]);
+  row.history_retry_at = now;
+  expect((await list())[0].id).toBe(job_id);
 });
