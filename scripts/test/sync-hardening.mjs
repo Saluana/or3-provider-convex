@@ -36,8 +36,9 @@ export const agentFixture=internalMutation({args:{id:v.string(),change:v.string(
  const g=await ctx.db.query('mcp_grants').withIndex('by_key',q=>q.eq('id',args.id)).unique();
  if(!g)throw Error('Missing test grant');
  if(args.change==='age'){
-   if(!g.pending)throw Error('Missing test request');
-   const row=await ctx.db.query('mcp_turns').withIndex('by_request',q=>q.eq('agent',args.id).eq('request',g.pending)).unique();
+   const pending=g.pending;
+   if(!pending)throw Error('Missing test request');
+   const row=await ctx.db.query('mcp_turns').withIndex('by_request',q=>q.eq('agent',args.id).eq('request',pending)).unique();
    if(!row)throw Error('Missing test turn');
    await ctx.db.patch(row._id,{due:1,created:1});
  }else if(args.change==='rejoin'){
