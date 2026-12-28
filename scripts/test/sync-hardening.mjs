@@ -570,6 +570,36 @@ try {
   const page=await invoke(f,'pull',{cursor:6,limit:10});
   assert.deepEqual(page.changes.map(row=>row.serverVersion),[7,8]);
  });
+ await check('durable coordinator defers failed delivery and admits just one wait lease', async () => {
+  const f=await client.mutation(anyApi.syncProbe.seed,{});
+  const fields={created_at:1,updated_at:1,clock:1,deleted:false};
+  const thread={...fields,id:'thread',status:'active',pinned:false,forked:false};
+  const record={...fields,id:'assistant',thread_id:'thread',role:'assistant',index:1,order_key:'a',pending:true,data:{generation_id:'generation'}};
+  const history={version:1,kind:'new-turn',admissionId:'admission',generationId:'generation',workspaceId:f.workspace,threadId:'thread',messageId:'assistant',
+   thread,userMessage:{...fields,id:'user',thread_id:'thread',role:'user',index:0,order_key:'0'},assistantMessage:record};
+  const execution={version:1,workspaceId:f.workspace,body:{},history,delegationRecoveryPolicy:'v1'};
+  const created=await client.mutation(anyApi.backgroundJobs.create,{user_id:f.user,thread_id:'thread',message_id:'assistant',model:'test',kind:'chat',
+   generation_id:'generation',idempotency_key:'admission',history_phase:'admission_pending',sync_provider_id:'convex',execution,max_concurrent_jobs:20,max_concurrent_jobs_per_user:5});
+  const job=created.jobId, owner='worker', actor={job_id:job,user_id:f.user};
+  const pending=async()=> (await client.query(anyApi.backgroundJobs.listPendingHistory,{limit:100})).some(row=>row.id===job);
+  assert.equal(await pending(),true);
+  await client.mutation(anyApi.backgroundJobs.deferHistoryRetry,{...actor,min_delay_ms:60000});
+  assert.equal(await pending(),false);
+  await invoke(f,'admitChatGeneration',{actor_user_id:f.user,generation_id:'generation',message_id:'assistant',kind:'new-turn',fingerprint:'admission',device_id:'background:generation',
+   records:[{table_name:'threads',op_id:crypto.randomUUID(),record:thread},{table_name:'messages',op_id:crypto.randomUUID(),record}]});
+  assert.equal((await client.mutation(anyApi.backgroundJobs.completeAdmissionHistoryPhase,actor)).history_phase,'ready');
+  const claimWorker=()=>client.mutation(anyApi.backgroundJobs.claim,{job_id:job,lease_owner:owner,lease_ms:30000});
+  assert.ok(await claimWorker());
+  const limits={total:20,user:5,workspace:5};
+  const delegationWait={version:1,revision:0,callId:'call',argumentFingerprint:'fp',deadlineAt:Date.now()+60000,nextCheckAt:Date.now()-1,
+   children:[{index:0,kind:'prepared',request:{model:'test',task:'test'}}]};
+  assert.equal(await client.mutation(anyApi.delegation.park,{job,owner,execution:{...execution,delegationWait},calls:[],limits}),true);
+  assert.equal(await claimWorker(),null);
+  const claims=await Promise.all(['first','second'].map(owner=>client.mutation(anyApi.delegation.claim,{owner,duration:30000},{skipQueue:true})));
+  assert.deepEqual(claims.filter(Boolean).map(row=>row.id),[job]);
+  assert.equal(await client.mutation(anyApi.backgroundJobs.abort,actor),true);
+  assert.equal(await pending(),false);
+ });
  await check('delegation checks the workspace and thread before a terminal receipt and replays after commit', async () => {
   const f=await client.mutation(anyApi.syncProbe.seed,{});
   const thread={id:'thread',status:'active',pinned:false,forked:false,deleted:false,created_at:1,updated_at:1,clock:1};

@@ -2,6 +2,7 @@
 import type { ApiFromModules, FilterApi, FunctionReference, FunctionType } from 'convex/server';
 import type * as admin from '../admin';
 import type * as backgroundJobs from '../backgroundJobs';
+import type * as delegation from '../delegation';
 import type * as connect from '../connect';
 import type * as hostSettings from '../hostSettings';
 import type * as inbox from '../inbox';
@@ -21,6 +22,7 @@ declare const fullApi: ApiFromModules<{
     admin: typeof admin;
     backgroundJobs: typeof backgroundJobs;
     connect: typeof connect;
+    delegation: typeof delegation;
     hostSettings: typeof hostSettings;
     inbox: typeof inbox;
     inboxIssuer: typeof inboxIssuer;

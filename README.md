@@ -281,11 +281,18 @@ The provider registers itself via the OR3 hook/registry system at startup (Nitro
   fenced writes, and process-restart recovery (abort is poll-based). Admission
   cancellation is durable via `background_admission_cancels`: creation and
   `cancelAdmission` read the same table inside their mutations, so a Stop
-  recorded before the job row commits cannot launch work
+  recorded before the job row commits cannot launch work.
   Canonical chat history uses version-1 internal admission/finalization
   mutations and `background_generation_receipts`; each Convex mutation
   atomically allocates sync versions, applies LWW materialized rows, appends the
   change log, and records replay outcome before returning.
+- **Durable chat delegation** requires Convex for both sync and background jobs,
+  the matching server host and deployed Convex schema, job and delegation functions.
+  Parked parent chats leave worker slots free. A separate coordinator admits each
+  child once and resumes the parent against the checked workspace revision.
+  A lost model response stays uncertain across worker restarts. Stopping a parent
+  retains child evidence until the terminal history receipt matches.
+  Keep background processing enabled during recovery.
 - **Rate limiter**: Convex-backed request rate limiting that fails closed when durable enforcement is unavailable
 - **Webhook store**: `ConvexWebhookStore` — webhook definitions, signing secrets, and delivery logs
 - **Notifications**: Convex-backed notification emitter for background-job completion/error

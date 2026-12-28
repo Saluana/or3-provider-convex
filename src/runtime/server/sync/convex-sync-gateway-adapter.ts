@@ -9,6 +9,7 @@
  */
 import { watchConvexVersion } from '../utils/convex-client';
 import type { H3Event } from 'h3';
+import { fingerprint } from './history-fingerprint';
 import { createHash } from 'node:crypto';
 import { createError } from 'h3';
 import { useRuntimeConfig } from '#imports';
@@ -99,20 +100,6 @@ type ConvexPullChange = {
 
 function nowEpoch(): number {
     return Math.floor(Date.now() / 1000);
-}
-
-function stableJson(value: unknown): string {
-    if (value === undefined) return 'undefined';
-    if (value === null || typeof value !== 'object') return JSON.stringify(value);
-    if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
-    const record = value as Record<string, unknown>;
-    return `{${Object.keys(record).sort().map((key) =>
-        `${JSON.stringify(key)}:${stableJson(record[key])}`
-    ).join(',')}}`;
-}
-
-function fingerprint(value: unknown): string {
-    return createHash('sha256').update(stableJson(value)).digest('hex');
 }
 
 function admissionLookupKey(actor: CanonicalHistoryActor,
