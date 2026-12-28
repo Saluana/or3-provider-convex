@@ -113,6 +113,7 @@ export const convexInternalApiContractNames = [
     'backgroundJobs:findByIdempotencyKey',
     'backgroundJobs:getActiveCount',
     'backgroundJobs:getShutdownBlockerCount',
+    'backgroundJobs:deferHistoryRetry',
     'backgroundJobs:listPendingHistory',
     'backgroundJobs:renewLease',
     'backgroundJobs:saveTerminalSnapshot',

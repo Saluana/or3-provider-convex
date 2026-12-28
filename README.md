@@ -955,3 +955,5 @@ The gateway checks the selected workspace and deployed backend for Explorer v1. 
 ### Background history delivery
 
 When admission finishes, the job owner’s current status determines the next phase within the Convex mutation. A stopped or failed job goes directly to pending finalization. A late admission response cannot reopen a settled job.
+
+Failed admission or finalization retries use a durable indexed deadline. The minimum delay is 15 seconds, or 30 seconds for delegated recovery, and a longer host delay wins. Older jobs without deadlines remain eligible. Changing phase starts a fresh retry window.
