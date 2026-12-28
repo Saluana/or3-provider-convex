@@ -935,3 +935,7 @@ storage ID before and after fetching the original, and keeps the native URL
 server-side. This uses the existing internal `storage.getFileUrl` query.
 The host verifies canonical metadata, length and digest before model dispatch.
 An older installed adapter without this method continues to use inline requests.
+
+### Sync history continuity
+
+Change-log cleanup rechecks the oldest retained version on every page and stops at the first recent or unacknowledged entry. Checked pulls verify physical versions before filtering tables or private notifications. Missing versions trigger snapshot recovery at the original cursor. Deploy the matching backend templates to apply these checks.

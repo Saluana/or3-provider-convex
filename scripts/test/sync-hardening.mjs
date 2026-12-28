@@ -525,6 +525,17 @@ try {
   assert.equal((await invoke(f,'push',{ops:[deletion]})).results[0].replayed,true);
   assert.deepEqual((await read(f)).change_log[1].payload,deletion.payload);
  });
+ await check('retention stops before a recent change even when a later timestamp is older', async () => {
+  const f=await client.mutation(anyApi.syncProbe.seed,{});
+  for(const clock of [6,7,8]) {
+   const write=op({clock,hlc:clock+':0:dev',payload:{...op().payload,clock}});
+   assert.equal((await invoke(f,'push',{ops:[write]})).results[0].applied,true);
+  }
+  await client.mutation(anyApi.syncProbe.age,{workspace:f.workspace,version:7,old:Math.floor(Date.now()/1000)-7200});
+  await invoke(f,'runWorkspaceGc',{retention_seconds:3600,batch_size:10});
+  const page=await invoke(f,'pull',{cursor:6,limit:10});
+  assert.deepEqual(page.changes.map(row=>row.serverVersion),[7,8]);
+ });
  await check('shipped direct and gateway readers qualify against this deployed backend', async () => {
   const f=await client.mutation(anyApi.syncProbe.seed,{});
   for(const id of ['a\0b',':'.repeat(1024),'漢'.repeat(1024),'\ue000','\u{10000}'])assert.equal((await invoke(f,'push',{ops:[op({pk:id,payload:{id,name:'reader',clock:6,created_at:1,updated_at:1,deleted:false}})]})).results[0].success,true);
