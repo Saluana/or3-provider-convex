@@ -1951,3 +1951,19 @@ describe('Explorer sync', () => {
     expect((await push(item(pk,4))).results[0].success).toBe(true);
   });
 });
+
+it.each(['streaming', 'aborted', 'error', 'complete'])('atomically settles pending admission for %s jobs', async status => {
+  const fixture = createFixture();
+  const job_id = await createUsageJob(fixture);
+  const row = fixture.tables.background_jobs![0]!;
+  Object.assign(row, {history_phase:'admission_pending', status});
+  const complete = (user_id: string) => (backgroundJobFunctions.completeAdmissionHistoryPhase as RegisteredFunction)
+    ._handler(fixture.ctx, {job_id,user_id});
+  expect(await complete('other')).toBeNull();
+  expect(row.history_phase).toBe('admission_pending');
+  const phase = status === 'streaming' ? 'ready' : 'finalization_pending';
+  expect(await complete('user-1')).toMatchObject({history_phase:phase,status});
+  expect(row.history_phase).toBe(phase);
+  row.history_phase='committed';
+  expect(await complete('user-1')).toMatchObject({history_phase:'committed'});
+});

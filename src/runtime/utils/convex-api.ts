@@ -116,6 +116,7 @@ export const convexInternalApiContractNames = [
     'backgroundJobs:listPendingHistory',
     'backgroundJobs:renewLease',
     'backgroundJobs:saveTerminalSnapshot',
+    'backgroundJobs:completeAdmissionHistoryPhase',
     'backgroundJobs:setHistoryPhase',
     'backgroundJobs:update',
     'backgroundJobs:updateExecution',

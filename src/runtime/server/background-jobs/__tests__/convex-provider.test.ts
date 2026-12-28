@@ -28,6 +28,7 @@ vi.mock('../../../utils/convex-api', () => ({
             getActiveCount: 'backgroundJobs.getActiveCount',
             requestAdmissionCancel: 'backgroundJobs.requestAdmissionCancel',
             saveTerminalSnapshot: 'backgroundJobs.saveTerminalSnapshot',
+            completeAdmissionHistoryPhase: 'backgroundJobs.completeAdmissionHistoryPhase',
             setHistoryPhase: 'backgroundJobs.setHistoryPhase',
             listPendingHistory: 'backgroundJobs.listPendingHistory',
         },
@@ -47,6 +48,15 @@ describe('convex background job provider', () => {
     beforeEach(() => {
         query.mockReset();
         mutation.mockReset();
+    });
+
+    it('completes admission without a separate status read', async () => {
+        mutation.mockResolvedValue({ id:'id', userId:'owner', status:'aborted', history_phase:'finalization_pending' });
+        expect(await convexJobProvider.completeAdmissionHistoryPhase!('id','owner')).toMatchObject({
+            status:'aborted', historyPhase:'finalization_pending',
+        });
+        expect(mutation).toHaveBeenCalledWith('backgroundJobs.completeAdmissionHistoryPhase', {job_id:'id', user_id:'owner'});
+        expect(query).not.toHaveBeenCalled();
     });
 
     it('serializes the last request usage and restores it through every job projection', async () => {

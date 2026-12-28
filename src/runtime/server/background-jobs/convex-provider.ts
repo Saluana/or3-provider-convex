@@ -260,6 +260,13 @@ export const convexJobProvider: BackgroundJobProvider = {
         );
     },
 
+    async completeAdmissionHistoryPhase(jobId: string, userId: string): Promise<BackgroundJob | null> {
+        const job = await getClient().mutation(internalApi.backgroundJobs.completeAdmissionHistoryPhase, {
+            job_id: jobId as Id<'background_jobs'>, user_id: userId,
+        });
+        return job ? toBackgroundJob(job) : null;
+    },
+
     async setHistoryPhase(
         jobId: string,
         phase: GenerationHistoryPhase,
