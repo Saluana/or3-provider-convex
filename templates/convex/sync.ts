@@ -52,7 +52,7 @@ import {
     type SnapshotRevision,
 } from './snapshot';
 import { prepareSyncWrite, nextSyncClock } from './syncContract/shared/sync/prepare_sync_write';
-import { compareSyncTuple, syncJsonByteLength } from './syncContract/shared/sync/schemas';
+import { MAX_SYNC_CLOCK, compareSyncTuple, syncJsonByteLength } from './syncContract/shared/sync/schemas';
 import { normalizeHistoricalSyncPayload } from './snapshot';
 import { getConvexSize } from 'convex/values';
 import { newSyncReadBudget, readSyncBatch, canReadSyncDocument, type SyncReadBudget } from './syncReadBudget';
@@ -205,7 +205,7 @@ async function allocateServerVersions(
     if (existing) {
         const start = nextSyncClock(existing.value);
         const end = existing.value + count;
-        if (!Number.isSafeInteger(end)) throw new Error('Sync version exhausted');
+        if (!Number.isSafeInteger(end) || end > MAX_SYNC_CLOCK) throw new Error('Sync version exhausted');
         await ctx.db.patch(existing._id, { value: end });
         return start;
     } else {

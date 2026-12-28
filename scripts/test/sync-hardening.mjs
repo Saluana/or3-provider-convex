@@ -466,7 +466,13 @@ try {
  });
  await check('background finalizer rejects safe-integer exhaustion before receipt or allocation', async () => {
   const f=await client.mutation(anyApi.syncProbe.seed,{});const record={id:'assistant',thread_id:'thread',role:'assistant',index:1,order_key:'a',pending:true,deleted:false,clock:Number.MAX_SAFE_INTEGER,created_at:1,updated_at:1,data:{generation_id:'generation'}};
-  await invoke(f,'admitChatGeneration',{actor_user_id:f.user,generation_id:'generation',message_id:'assistant',kind:'new-turn',fingerprint:'admission',device_id:'background:generation',records:[{table_name:'messages',op_id:crypto.randomUUID(),record}]});
+  const admit=()=>invoke(f,'admitChatGeneration',{actor_user_id:f.user,generation_id:'generation',message_id:'assistant',kind:'new-turn',fingerprint:'admission',device_id:'background:generation',records:[{table_name:'messages',op_id:crypto.randomUUID(),record}]});
+  await assert.rejects(admit(),/Invalid sync stamp/);
+  assert.equal((await read(f)).server_version_counter[0].value,5);
+  // MAX_SAFE_INTEGER is reserved. Admit the last valid revision and exhaust it at finalization.
+  record.clock-=1;
+  await client.mutation(anyApi.syncProbe.insert,{table:'threads',value:{workspace_id:f.workspace,id:'thread',status:'active',pinned:false,forked:false,deleted:false,created_at:1,updated_at:1,clock:1,hlc:'1:0:dev',op_id:crypto.randomUUID(),server_version:5}});
+  await admit();
   await assert.rejects(invoke(f,'finalizeChatGeneration',{actor_user_id:f.user,generation_id:'generation',message_id:'assistant',admission_clock:record.clock,fingerprint:'final',device_id:'background:generation',op_id:crypto.randomUUID(),snapshot:{status:'complete',content:'ok',reasoning:'',completedAt:2000}}),/clock|revision/i);
   assert.equal((await read(f)).server_version_counter[0].value,6);
  });
@@ -487,6 +493,9 @@ try {
   await assert.rejects(client.mutation(anyApi.backgroundJobs.create,input),/Invalid payload/);
   assert.equal(await client.query(anyApi.syncProbe.jobCount,{user:f.user}),0);
   record.created_at=1;record.updated_at=1;
+  // The host accepts legacy messages missing these fields. Validate the same
+  // defaults without mutating the immutable history used for receipt replay.
+  delete record.deleted; delete record.order_key;
   history.generationId='g'.repeat(246);
   await assert.rejects(client.mutation(anyApi.backgroundJobs.create,input),/Invalid sync stamp/);
   assert.equal(await client.query(anyApi.syncProbe.jobCount,{user:f.user}),0);

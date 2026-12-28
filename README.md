@@ -1,5 +1,9 @@
 # or3-provider-convex
 
+## Current source compatibility
+
+The backend bundles the host write validator recorded in `templates/convex/syncContract/source.json`. The matching validator handles older background records and reserves the last safe integer for the empty-log boundary. An exhausted clock or batch cannot allocate a partial receipt range. Update the provider and backend together. Verify the selected host checkout with `node scripts/build-template-pack.mjs --check-host ../or3-chat`.
+
 ## 0.0.27 release notes
 
 Requires OR3 host commit `3ae32d0b943d538934cfdbd8df92a51fd903f41d` or
@@ -337,6 +341,10 @@ The expiry index excludes historical expired intents from bounded group reads;
 deploy the updated schema and `sync.ts` together when upgrading.
 
 ## What `init` scaffolds
+
+The Convex scaffold explicitly includes Node declarations for environment
+variables on TypeScript 6. Keep `@types/node` available when typechecking the
+backend, including in a clean CI checkout.
 
 The `init` command installs the Convex backend into `convex/`:
 
