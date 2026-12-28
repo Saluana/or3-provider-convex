@@ -47,6 +47,16 @@ export const seed=internalMutation({args:{},handler:async(ctx)=>{
  await ctx.db.insert('kv',{workspace_id:workspace,id:'z',name:'legacy',value:'retained',deleted:false,created_at:1,updated_at:1,clock:1,hlc:'1:0:dev'});
  return {workspace,user,other,row};
 }});
+export const agentFixture=internalMutation({args:{id:v.string(),change:v.string()},handler:async(ctx,args)=>{
+ const g=await (ctx.db as any).query('mcp_grants').withIndex('by_key',(q:any)=>q.eq('id',args.id)).unique();
+ if(args.change==='age'){
+   const row=await (ctx.db as any).query('mcp_turns').withIndex('by_request',(q:any)=>q.eq('agent',args.id).eq('request',g.pending)).unique();
+   await ctx.db.patch(row._id,{due:1,created:1});
+ }else if(args.change==='rejoin'){
+   await ctx.db.delete(g.member);
+   await ctx.db.insert('workspace_members',{user_id:g.owner,workspace_id:g.workspace,role:'editor',created_at:1});
+ }else if(args.change==='viewer')await ctx.db.patch(g.member,{role:'viewer'});
+}});
 export const invoke=internalMutation({args:{workspace:v.id('workspaces'),name:v.string(),input:v.any(),actor:v.optional(v.string()),fail_after:v.optional(v.boolean()),fail_write:v.optional(v.boolean()),fail_evidence:v.optional(v.boolean())},handler:async(ctx,args)=>{
  const context=actor(ctx,args.workspace+(args.actor??'a'));
  const history='getHistoryIncarnation' in sync ? await (ctx.db as any).query('sync_history').first() : null;
@@ -592,6 +602,15 @@ try {
   const next={...req,page_token:page.nextPageToken};
   assert.equal((await invoke(f,'snapshot',{...next,...upgraded})).items.length,1);
   await assert.rejects(invoke(f,'snapshot',next),/OR3_EXPLORER_UPDATE_REQUIRED/);
+ });
+ await check('agent inbox survives retries and races across host clients', async () => {
+  const fixture=await client.mutation(anyApi.syncProbe.seed,{});
+  const qualificationFile=join(root,'inbox-qualification.json');
+  await writeFile(qualificationFile,JSON.stringify({url,adminKey,...fixture}),{mode:0o600});
+  const child=Bun.spawn(['node',join(provider,'node_modules/vitest/vitest.mjs'),'run','src/runtime/__tests__/convex-inbox.test.ts'],{cwd:provider,env:{...process.env,OR3_CANONICAL_HOST_ROOT:host,OR3_CONVEX_INBOX_QUALIFICATION_FILE:qualificationFile},stdout:'pipe',stderr:'pipe'});
+  const [stdout,stderr,code]=await Promise.all([new Response(child.stdout).text(),new Response(child.stderr).text(),child.exited]);
+  assert(!(stdout+stderr).includes(adminKey),'Inbox qualification output leaked credentials');
+  await writeFile(join(evidence,'inbox.log'),stdout+stderr);assert.equal(code,0,'Inbox qualification failed. See inbox.log');
  });
  await check('shipped direct and gateway readers qualify against this deployed backend', async () => {
   const f=await client.mutation(anyApi.syncProbe.seed,{});
