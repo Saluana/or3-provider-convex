@@ -98,6 +98,7 @@ export const convexInternalApiContractNames = [
     'storage:getFileUrl',
     'storage:getBackupFileUrl',
     'sync:backupSnapshot',
+    'sync:readDocumentPreview',
     'sync:readChatHistory',
     'backgroundJobs:abort',
     'backgroundJobs:getControl',

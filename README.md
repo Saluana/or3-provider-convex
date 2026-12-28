@@ -961,3 +961,7 @@ The gateway checks the selected workspace and deployed backend for Explorer v1. 
 When admission finishes, the job owner’s current status determines the next phase within the Convex mutation. A stopped or failed job goes directly to pending finalization. A late admission response cannot reopen a settled job.
 
 Failed admission or finalization retries use a durable indexed deadline. The minimum delay is 15 seconds, or 30 seconds for delegated recovery, and a longer host delay wins. Older jobs without deadlines remain eligible. Changing phase starts a fresh retry window.
+
+### Document previews
+
+The gateway can read a live document preview for the signed-in workspace member. A single internal query checks membership and the winning record, excludes Trash, and returns up to 200 title characters and 900 characters of paragraph or heading text. Embedded files and nested nodes are omitted. It creates no sync or snapshot state.
