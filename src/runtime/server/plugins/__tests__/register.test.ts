@@ -84,6 +84,19 @@ describe('convex register plugin', () => {
 
         expect(registerSyncGatewayAdapterMock).toHaveBeenCalledTimes(1);
         expect(registerStorageGatewayAdapterMock).toHaveBeenCalledTimes(1);
+        expect(registerBackgroundJobProviderMock).toHaveBeenCalledWith('convex', expect.objectContaining({ delegationCoordinatorVersion: 1 }));
+    });
+
+    it('keeps ordinary jobs available without exposing delegation across sync stores', async () => {
+        useRuntimeConfigMock.mockReturnValue({
+            auth: { enabled: true },
+            sync: { enabled: true, provider: 'sqlite', convexUrl: 'https://example.convex.cloud' },
+            backgroundJobs: { enabled: true, storageProvider: 'convex' },
+        });
+        await (await import('../register')).default;
+        expect(registerBackgroundJobProviderMock).toHaveBeenCalledWith('convex', expect.objectContaining({
+            delegationCoordinatorVersion: undefined, createJob: expect.any(Function),
+        }));
     });
 
     it('fails startup when convex is selected but URL is missing', async () => {

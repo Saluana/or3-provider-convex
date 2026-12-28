@@ -95,7 +95,7 @@ const INDEX_FIELDS: Record<string, string[]> = {
   by_history_order: ["workspace_id", "thread_id", "index", "order_key", "id"],
   by_workspace_thread: ["workspace_id", "thread_id"],
   by_op_id: ["op_id"],
-  by_history_retry: ["history_phase", "history_retry_at"],
+  by_available_history: ["history_phase", "history_waiting", "history_retry_at"],
   by_page: ["session_id", "table_index", "after_pk", "page_size", "chunk"],
 };
 

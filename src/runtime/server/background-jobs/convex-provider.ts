@@ -24,6 +24,7 @@ import type {
     GenerationHistoryPhase,
     TerminalGenerationSnapshot,
 } from '~~/server/utils/background-jobs/types';
+import { delegationProvider } from './delegation';
 import { getJobConfig } from '~~/server/utils/background-jobs/store';
 import { convexInternalApi as internalApi } from '../../utils/convex-api';
 import type { GenericId as Id } from 'convex/values';
@@ -96,6 +97,7 @@ function assertLeaseWrite(result: unknown, leaseOwner?: string): void {
  */
 export const convexJobProvider: BackgroundJobProvider = {
     name: CONVEX_PROVIDER_ID,
+    ...delegationProvider(toBackgroundJob, workerSlotLimits),
 
     async createJob(params: CreateJobParams): Promise<string> {
         const client = getClient();
@@ -439,11 +441,11 @@ export const convexJobProvider: BackgroundJobProvider = {
         return await client.query(internalApi.backgroundJobs.getActiveCount, {});
     },
 
-    async getShutdownBlockerCount(): Promise<number> {
+    async getShutdownBlockerCount(options?: { allowPersistedDelegation?: boolean }): Promise<number> {
         // Missing backend functions and transport failures must propagate. An
         // unavailable count never grants permission to replace the server.
         return await getClient().query(
-            internalApi.backgroundJobs.getShutdownBlockerCount, {}
+            internalApi.backgroundJobs.getShutdownBlockerCount, options?.allowPersistedDelegation ? { allow_persisted_delegation: true } : {}
         );
     },
 };

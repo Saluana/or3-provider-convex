@@ -676,7 +676,7 @@ function matchesDocumentValidator(definition: any, value: unknown): boolean {
     }
 }
 
-function stableJson(value: unknown): string {
+export function stableJson(value: unknown): string {
     if (value === undefined) return 'undefined';
     if (value === null || typeof value !== 'object') return JSON.stringify(value);
     if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
@@ -847,7 +847,7 @@ function pushStoredDefect(op: SyncOperation, receipt: Awaited<ReturnType<typeof 
     return fault(source, reason, !replaces);
 }
 
-async function currentWinner(ctx: QueryCtx | MutationCtx, workspaceId: Id<'workspaces'>, tableName: string, pk: string): Promise<CurrentWinner | undefined> {
+export async function currentWinner(ctx: MutationCtx | QueryCtx, workspaceId: Id<'workspaces'>, tableName: string, pk: string): Promise<CurrentWinner | undefined> {
     const table = TABLE_INDEX_MAP[tableName]!;
     const row = await (ctx.db.query(table.table as TableNames) as any)
         .withIndex(table.indexName, (q: any) => q.eq('workspace_id', workspaceId).eq(getPkField(tableName), pk)).first();

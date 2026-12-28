@@ -670,8 +670,13 @@ export default defineSchema({
         reasoning: v.optional(v.string()), // Accumulated model reasoning
         usage: v.optional(requestUsageValidator), // Last measured provider request
         generation_id: v.optional(v.string()), // Stable generation identity
-        history_retry_at: v.optional(v.number()),
+        history_waiting: v.optional(v.boolean()),
         history_phase: v.optional(v.string()), // Canonical history phase
+        history_retry_at: v.optional(v.number()),
+        delegation_parent: v.optional(v.id('background_jobs')),
+        delegation_digest: v.optional(v.string()),
+        delegation_deadline: v.optional(v.number()),
+        delegation_due: v.optional(v.number()),
         sync_provider_id: v.optional(v.string()), // Canonical sync provider
         chunks_received: v.number(), // Progress tracking
         tool_calls: v.optional(v.any()), // Tool call state snapshots
@@ -689,7 +694,10 @@ export default defineSchema({
         .index('by_user', ['user_id'])
         .index('by_status', ['status'])
         .index('by_history_phase', ['history_phase'])
-        .index('by_history_retry', ['history_phase', 'history_retry_at'])
+        .index('by_available_history', ['history_phase', 'history_waiting', 'history_retry_at'])
+        .index('by_delegation_parent', ['delegation_parent'])
+        .index('by_delegation_due', ['delegation_due'])
+        .index('by_delegation_deadline', ['delegation_deadline'])
         .index('by_message', ['message_id'])
         .index('by_user_idempotency', ['user_id', 'idempotency_key']),
 

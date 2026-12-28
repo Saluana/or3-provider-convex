@@ -59,6 +59,8 @@ function claimJobRecord(
     now: number
 ) {
     const execution = (job.execution ?? {}) as {
+        delegationDispatch?: unknown;
+        delegationRecoveryPolicy?: string;
         modelDispatch?: string;
         cancellationRequestedAt?: number;
         history?: unknown;
@@ -73,8 +75,8 @@ function claimJobRecord(
             ? execution.reasoningBase
             : '';
     const attempts = ((job.attempts as number | undefined) ?? 0) + 1;
-    const reset = attempts > 1 && execution.cancellationRequestedAt === undefined &&
-        (execution.modelDispatch === 'ready' || (!execution.history && !execution.modelDispatch));
+    const reset = attempts > 1 && execution.delegationDispatch === undefined && execution.cancellationRequestedAt === undefined &&
+        (execution.modelDispatch === 'ready' || ((!execution.history || execution.delegationRecoveryPolicy) && !execution.modelDispatch));
     const usage = readRequestUsage(reset
         ? execution.normalizedToolState?.requestUsage
         : job.usage);
@@ -161,6 +163,8 @@ export const create = internalMutation({
         max_concurrent_jobs_per_workspace: v.optional(v.number()),
     },
     handler: async (ctx, args) => {
+        if (args.execution?.delegationWait !== undefined || args.execution?.delegationDispatch !== undefined)
+            throw new Error('Delegation requires a fenced transition');
         if (args.idempotency_key) {
             const matching = await ctx.db
                 .query('background_jobs')
@@ -242,10 +246,10 @@ export const create = internalMutation({
             });
         }
         const runnable = recoverable.filter(
-            (job) => !job.execution?.clientToolCall
+            (job) => !isWait(job) && !job.execution?.clientToolCall
         );
         const parked = recoverable.filter(
-            (job) => Boolean(job.execution?.clientToolCall)
+            (job) => isWait(job) || Boolean(job.execution?.clientToolCall)
         );
         if (runnable.filter(job => job.execution?.workspaceId === args.execution?.workspaceId).length >=
             (args.max_concurrent_jobs_per_workspace ?? args.max_concurrent_jobs)) return { kind: 'capacity' as const };
@@ -387,35 +391,6 @@ export const findByIdempotencyKey = internalQuery({
     },
 });
 
-function projectJob(job: Doc<'background_jobs'>) {
-    return {
-        id: job._id,
-        userId: job.user_id,
-        threadId: job.thread_id,
-        messageId: job.message_id,
-        model: job.model,
-        kind: job.kind,
-        status: job.status,
-        content: job.content,
-        reasoning: job.reasoning ?? '',
-        usage: readRequestUsage(job.usage),
-        generation_id: job.generation_id,
-        history_phase: job.history_phase,
-        sync_provider_id: job.sync_provider_id,
-        chunksReceived: job.chunks_received,
-        startedAt: job.started_at,
-        lastActivityAt: job.last_activity_at ?? job.started_at,
-        completedAt: job.completed_at,
-        error: job.error,
-        tool_calls: job.tool_calls,
-        workflow_state: job.workflow_state,
-        execution: job.execution,
-        leaseOwner: job.lease_owner,
-        leaseExpiresAt: job.lease_expires_at,
-        attempts: job.attempts ?? 0,
-    };
-}
-
 /** Stop and admission can settle in either order. Decide eligibility from
  * the owned job and return that exact state in the same transaction. */
 export const completeAdmissionHistoryPhase = internalMutation({
@@ -447,6 +422,35 @@ export const get = internalQuery({
     },
 });
 
+export function projectJob(job: Doc<'background_jobs'>) {
+    return {
+        id: job._id,
+        userId: job.user_id,
+        threadId: job.thread_id,
+        messageId: job.message_id,
+        model: job.model,
+        kind: job.kind,
+        status: job.status,
+        content: job.content,
+        reasoning: job.reasoning ?? '',
+        usage: readRequestUsage(job.usage),
+        generation_id: job.generation_id,
+        history_phase: job.history_phase,
+        sync_provider_id: job.sync_provider_id,
+        chunksReceived: job.chunks_received,
+        startedAt: job.started_at,
+        lastActivityAt: job.last_activity_at ?? job.started_at,
+        completedAt: job.completed_at,
+        error: job.error,
+        tool_calls: job.tool_calls,
+        workflow_state: job.workflow_state,
+        execution: job.execution,
+        leaseOwner: job.lease_owner,
+        leaseExpiresAt: job.lease_expires_at,
+        attempts: job.attempts ?? 0,
+    };
+}
+
 /**
  * `backgroundJobs.update` (internal mutation)
  *
@@ -469,7 +473,7 @@ export const update = internalMutation({
     },
     handler: async (ctx, args) => {
         const job = await ctx.db.get(args.job_id);
-        if (!job || job.status !== 'streaming' || job.execution?.cancellationRequestedAt !== undefined) return false;
+        if (!job || isWait(job) || job.status !== 'streaming' || job.execution?.cancellationRequestedAt !== undefined) return false;
         if (
             (job.lease_owner !== undefined || args.lease_owner !== undefined) &&
             (job.lease_owner !== args.lease_owner ||
@@ -523,7 +527,7 @@ export const complete = internalMutation({
     },
     handler: async (ctx, args) => {
         const job = await ctx.db.get(args.job_id);
-        if (!job || job.status !== 'streaming') return false;
+        if (!job || isWait(job) || job.status !== 'streaming') return false;
         if (
             (job.lease_owner !== undefined || args.lease_owner !== undefined) &&
             (job.lease_owner !== args.lease_owner ||
@@ -563,7 +567,7 @@ export const fail = internalMutation({
     },
     handler: async (ctx, args) => {
         const job = await ctx.db.get(args.job_id);
-        if (!job || job.status !== 'streaming') return false;
+        if (!job || isWait(job) || job.status !== 'streaming') return false;
         if (
             (job.lease_owner !== undefined || args.lease_owner !== undefined) &&
             (job.lease_owner !== args.lease_owner ||
@@ -608,7 +612,7 @@ export const saveTerminalSnapshot = internalMutation({
     },
     handler: async (ctx, args) => {
         const job = await ctx.db.get(args.job_id);
-        if (!job || job.status !== 'streaming' || (job.execution?.cancellationRequestedAt !== undefined && args.status !== 'aborted')) return false;
+        if (!job || isWait(job) || job.status !== 'streaming' || (job.execution?.cancellationRequestedAt !== undefined && args.status !== 'aborted')) return false;
         if (
             (job.lease_owner !== undefined || args.lease_owner !== undefined) &&
             (job.lease_owner !== args.lease_owner ||
@@ -666,8 +670,25 @@ function hasLiveLease(job: Doc<'background_jobs'>, now: number) {
     return job.lease_owner !== undefined && (job.lease_expires_at ?? 0) > now;
 }
 
+export function isWait(job: Doc<'background_jobs'>) {
+    return job.delegation_deadline !== undefined || job.execution?.delegationWait !== undefined;
+}
+
+function preservesDelegation(job: Doc<'background_jobs'>, next: any) {
+    const current = job.execution;
+    return !isWait(job) && next?.delegationWait === undefined &&
+        (current?.delegationRecoveryPolicy === undefined ||
+            (current.workspaceId === next?.workspaceId && current.apiKeyCiphertext === next.apiKeyCiphertext &&
+             current.referer === next.referer && current.credentialSource === next.credentialSource &&
+             JSON.stringify(current.history) === JSON.stringify(next.history))) &&
+        current?.delegationRecoveryPolicy === next?.delegationRecoveryPolicy &&
+        current?.delegationDispatchSequence === next?.delegationDispatchSequence &&
+        JSON.stringify(current?.delegationDefaults) === JSON.stringify(next?.delegationDefaults) &&
+        JSON.stringify(current?.delegationDispatch) === JSON.stringify(next?.delegationDispatch);
+}
+
 function canClaim(job: Doc<'background_jobs'>, now: number) {
-    return job.status === 'streaming' && job.kind !== 'workflow' && job.execution !== undefined &&
+    return !isWait(job) && job.status === 'streaming' && job.kind !== 'workflow' && job.execution !== undefined &&
         job.execution.clientToolCall === undefined && (job.history_phase ?? 'ready') === 'ready' &&
         !hasLiveLease(job, now);
 }
@@ -678,7 +699,7 @@ async function readWorkerSlots(ctx: MutationCtx, now: number, candidates?: Doc<'
     const byUser = new Map<string, number>();
     const byWorkspace = new Map<string | undefined, number>();
     for await (const job of jobs) {
-        if (job.execution?.clientToolCall !== undefined) continue;
+        if (isWait(job) || job.execution?.clientToolCall !== undefined) continue;
         if (job.kind !== 'workflow' && !hasLiveLease(job, now)) {
             if (candidates && canClaim(job, now)) candidates.push(job);
             continue;
@@ -754,13 +775,14 @@ export const renewLease = internalMutation({
         const job = await ctx.db.get(args.job_id);
         if (
             !job ||
-            job.status !== 'streaming' ||
+            (job.status !== 'streaming' && !isWait(job)) ||
             job.lease_owner !== args.lease_owner ||
             (job.lease_expires_at ?? 0) <= now
         ) {
             return false;
         }
         await patchJob(ctx, job._id, {
+            ...(isWait(job) && { delegation_due: now + Math.max(1, args.lease_ms) }),
             lease_expires_at: now + Math.max(1, args.lease_ms),
             last_activity_at: now
         });
@@ -778,7 +800,7 @@ export const updateExecution = internalMutation({
     handler: async (ctx, args) => {
         const job = await ctx.db.get(args.job_id);
         if (
-            !job ||
+            !job || !preservesDelegation(job, args.execution) ||
             job.status !== 'streaming' || job.execution?.cancellationRequestedAt !== undefined ||
             job.lease_owner !== args.lease_owner ||
             (job.lease_expires_at ?? 0) <= Date.now()
@@ -868,7 +890,7 @@ export const settleClientTool = internalMutation({
         const job = await ctx.db.get(args.job_id);
         const pending = (job?.execution as any)?.clientToolCall;
         if (
-            !job ||
+            !job || !preservesDelegation(job, args.execution) ||
             job.user_id !== args.user_id ||
             job.status !== 'streaming' ||
             !pending ||
@@ -904,13 +926,15 @@ export const settleClientTool = internalMutation({
  */
 async function stopStreamingJob(ctx: MutationCtx, job: Doc<'background_jobs'>) {
     const now = Date.now();
-    if (job.kind !== 'workflow' && job.execution && !job.execution.clientToolCall &&
+    if (!isWait(job) && job.kind !== 'workflow' && job.execution && !job.execution.clientToolCall &&
         job.lease_owner && (job.lease_expires_at ?? 0) > now) {
         await patchJob(ctx, job._id, { execution: { ...job.execution,
             cancellationRequestedAt: job.execution.cancellationRequestedAt ?? now } });
         return;
     }
     await patchJob(ctx, job._id, {
+        ...(isWait(job) ? { delegation_due: now,
+            execution: { ...job.execution, delegationWait: { ...job.execution.delegationWait, nextCheckAt: now } } } : {}),
         status: 'aborted', completed_at: now, last_activity_at: now, lease_owner: undefined, lease_expires_at: undefined,
         history_phase: job.generation_id !== undefined && (job.history_phase ?? 'ready') === 'ready'
             ? 'finalization_pending' : job.history_phase,
@@ -986,6 +1010,7 @@ export const cleanup = internalMutation({
             .withIndex('by_status', (q) => q.eq('status', 'streaming')), CLEANUP_BATCH_SIZE);
 
         for (const job of streamingJobs) {
+            if (isWait(job)) continue;
             const idleAge = now - (job.last_activity_at ?? job.started_at);
             if (job.kind !== 'workflow' && job.execution === undefined) {
                 await patchJob(ctx, job._id, {
@@ -1003,7 +1028,11 @@ export const cleanup = internalMutation({
             } else if (idleAge > timeoutMs) {
                 await patchJob(ctx, job._id, {
                     status: 'error',
-                    error: 'Job timed out',
+                    lease_owner: undefined, lease_expires_at: undefined,
+                    error: job.execution?.delegationDispatch === undefined ? 'Job timed out' : JSON.stringify({
+                        error: { code: 'ERR_MODEL_OUTCOME_UNKNOWN', source: 'provider', retryable: false,
+                            message: 'Model request outcome is unknown.' },
+                    }),
                     completed_at: now,
                     history_phase:
                         job.generation_id !== undefined &&
@@ -1028,7 +1057,12 @@ export const cleanup = internalMutation({
                     historyPhase === 'ready' ||
                     historyPhase === 'committed' ||
                     historyPhase === 'superseded';
-                if (completedAge > retentionMs && historySettled) {
+                if (completedAge > retentionMs && historySettled && !isWait(job)) {
+                    if (job.delegation_parent) {
+                        const parent = await ctx.db.get(job.delegation_parent);
+                        if (parent && (parent.status === 'streaming' || isWait(parent) ||
+                            ['admission_pending', 'finalization_pending'].includes(parent.history_phase ?? ''))) continue;
+                    }
                     const control = await findJobControl(ctx, job._id);
                     if (control) await ctx.db.delete(control._id);
                     await ctx.db.delete(job._id);
@@ -1055,7 +1089,7 @@ export const getActiveCount = internalQuery({
             .withIndex('by_status', (q) => q.eq('status', 'streaming'))
             .collect();
 
-        return jobs.filter((job) => !job.execution?.clientToolCall).length;
+        return jobs.filter((job) => !isWait(job) && !job.execution?.clientToolCall).length;
     },
 });
 
@@ -1063,23 +1097,31 @@ export const getActiveCount = internalQuery({
  * Restart blockers across the durable store, including parked tools/workflows
  * and terminal jobs with unsettled admission/history. Return a lower-bound
  * count (0 or 1): loading pages of large snapshots can exceed Convex's byte
- * budget even with few records. Indexed existence checks in one transaction
- * give a consistent snapshot with at most one document read per bucket.
+ * budget even with few records. Stop on the first blocker. A failed read
+ * must block shutdown, including when the host permits persisted waits.
  */
 export const getShutdownBlockerCount = internalQuery({
-    args: {},
-    handler: async (ctx) => {
-        if (await ctx.db.query('background_jobs')
-            .withIndex('by_status', (q) => q.eq('status', 'streaming')).first()) return 1;
+    args: { allow_persisted_delegation: v.optional(v.boolean()) },
+    handler: async (ctx, args) => {
+        const now = Date.now();
+        const blocks = (job: Doc<'background_jobs'>) => !args.allow_persisted_delegation ||
+            job.kind === 'workflow' || (job.lease_owner === undefined ? job.lease_expires_at !== undefined :
+                !Number.isSafeInteger(job.lease_expires_at) || job.lease_expires_at! > now) ||
+            !(job.delegation_deadline !== undefined ||
+                (job.status !== 'streaming' && job.execution?.delegationRecoveryPolicy === 'v1'));
+        for await (const job of ctx.db.query('background_jobs')
+            .withIndex('by_status', q => q.eq('status', 'streaming'))) if (blocks(job)) return 1;
+        for await (const job of ctx.db.query('background_jobs')
+            .withIndex('by_delegation_deadline', q => q.gt('delegation_deadline', undefined))) if (blocks(job)) return 1;
         for (const phase of ['admission_pending', 'finalization_pending']) {
-            if (await ctx.db.query('background_jobs')
-                .withIndex('by_history_phase', (q) => q.eq('history_phase', phase)).first()) return 1;
+            for await (const job of ctx.db.query('background_jobs')
+                .withIndex('by_history_phase', q => q.eq('history_phase', phase))) if (blocks(job)) return 1;
         }
         return 0;
     },
 });
 
-/** Return a bounded page of canonical-history deliveries awaiting retry. */
+/** Delay a failed delivery without allowing a later attempt to shorten its deadline. */
 export const deferHistoryRetry = internalMutation({
     args: { job_id: v.id('background_jobs'), user_id: v.string(), min_delay_ms: v.optional(v.number()) },
     handler: async (ctx, args) => {
@@ -1101,8 +1143,8 @@ export const listPendingHistory = internalQuery({
         // Missing times on pre-upgrade jobs precede numeric values in this index.
         // Apply the deadline before the batch limit so a failed job frees its slot.
         const jobs = await Promise.all(['admission_pending', 'finalization_pending'].map(phase =>
-            readJobBatch(ctx.db.query('background_jobs').withIndex('by_history_retry', q =>
-                q.eq('history_phase', phase).lte('history_retry_at', now)), limit)
+            readJobBatch(ctx.db.query('background_jobs').withIndex('by_available_history', q =>
+                q.eq('history_phase', phase).eq('history_waiting', undefined).lte('history_retry_at', now)), limit)
         ));
         return jobs.flat()
             .sort((left, right) => (left.history_retry_at ?? left.started_at) -
@@ -1128,7 +1170,18 @@ async function readJobControl(ctx: QueryCtx | MutationCtx, jobId: Id<'background
 /** Small monotonic revision lets remote viewers skip unchanged large snapshots.
  * Lifecycle, output, tool state and usage changes advance it in the same mutation.
  */
-async function patchJob(ctx: MutationCtx, jobId: Id<'background_jobs'>, patch: Record<string, any>) {
+export async function patchJob(ctx: MutationCtx, jobId: Id<'background_jobs'>, patch: Record<string, any>) {
+    // Stopped parents must retain their child links until the coordinator
+    // stages a terminal snapshot. Exclude them before the due queue's limit.
+    if ('execution' in patch) {
+        const execution = patch.execution;
+        const projection = execution?.delegationTerminalProjection;
+        const ready = projection?.version === 1 && typeof projection.workspaceRevision === 'string' &&
+            /^(0|[1-9][0-9]{0,15})$/.test(projection.workspaceRevision) &&
+            (projection.parentThreadUnavailable === undefined || projection.parentThreadUnavailable === true);
+        patch.history_waiting = execution?.delegationQuarantinedAt !== undefined ||
+            (execution?.delegationWait !== undefined && !ready) ? true : undefined;
+    }
     if (patch.history_phase !== undefined && !('history_retry_at' in patch)) {
         const current = await ctx.db.get(jobId);
         if (current?.history_phase !== patch.history_phase) {

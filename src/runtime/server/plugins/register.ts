@@ -204,7 +204,11 @@ export default defineNitroPlugin(() => {
     };
     registerAdminStoreProvider(adminStores);
 
-    registerBackgroundJobProvider(CONVEX_PROVIDER_ID, convexJobProvider);
+    // Delegation fences canonical history in the same Convex transaction as
+    // the job. Ordinary background jobs can still use an independent backend.
+    const colocated = (config.sync?.provider || config.public?.sync?.provider) === CONVEX_PROVIDER_ID;
+    registerBackgroundJobProvider(CONVEX_PROVIDER_ID, colocated ? convexJobProvider :
+        { ...convexJobProvider, delegationCoordinatorVersion: undefined });
     registerRateLimitProvider(CONVEX_PROVIDER_ID, convexRateLimitProvider);
     registerWebhookStore({
         id: CONVEX_PROVIDER_ID,
