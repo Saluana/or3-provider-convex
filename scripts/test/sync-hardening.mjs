@@ -539,6 +539,25 @@ try {
   const page=await invoke(f,'pull',{cursor:6,limit:10});
   assert.deepEqual(page.changes.map(row=>row.serverVersion),[7,8]);
  });
+ await check('Explorer folders require capable clients across pushes, pulls and snapshot replay', async () => {
+  const f=await client.mutation(anyApi.syncProbe.seed,{});
+  assert.equal(await invoke(f,'explorerCapability'),'v1');
+  const folder='explorer-folder-'+crypto.randomUUID(), title='["files"]';
+  const item={kind:'file',item_id:'file'};
+  const placement='explorer-placement-'+createHash('sha256').update(JSON.stringify([title,item.kind,item.item_id])).digest('hex');
+  const ops=[folder,placement].map((id,i)=>op({pk:id,table_name:'posts',payload:{id,title,post_type:i?'or3:explorer-placement':'or3:explorer-folder',
+   content:JSON.stringify({version:1,scope:{kind:'files'},parent_id:i?folder:null,...(i?{item}:{name:'Folder'})}),deleted:false,created_at:1,updated_at:2,clock:6}}));
+  const upgraded={explorer_capability:'v1'};
+  await assert.rejects(invoke(f,'push',{ops}),/OR3_EXPLORER_UPDATE_REQUIRED/);
+  assert((await invoke(f,'push',{ops,...upgraded})).results.every(r=>r.applied));
+  await assert.rejects(invoke(f,'pull',{cursor:5,limit:10}),/OR3_EXPLORER_UPDATE_REQUIRED/);
+  assert.equal((await invoke(f,'pull',{cursor:5,limit:10,...upgraded})).changes.length,2);
+  const req={page_size:1,tables:['posts']};
+  const page=await invoke(f,'snapshot',{...req,...upgraded});
+  const next={...req,page_token:page.nextPageToken};
+  assert.equal((await invoke(f,'snapshot',{...next,...upgraded})).items.length,1);
+  await assert.rejects(invoke(f,'snapshot',next),/OR3_EXPLORER_UPDATE_REQUIRED/);
+ });
  await check('shipped direct and gateway readers qualify against this deployed backend', async () => {
   const f=await client.mutation(anyApi.syncProbe.seed,{});
   for(const id of ['a\0b',':'.repeat(1024),'漢'.repeat(1024),'\ue000','\u{10000}'])assert.equal((await invoke(f,'push',{ops:[op({pk:id,payload:{id,name:'reader',clock:6,created_at:1,updated_at:1,deleted:false}})]})).results[0].success,true);

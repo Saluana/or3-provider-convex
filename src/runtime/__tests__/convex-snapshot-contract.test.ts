@@ -1904,3 +1904,50 @@ describe('host clock limits', () => {
     expect((await push(ctx,{workspace_id:'ws-1',ops:[op(Number.MAX_SAFE_INTEGER - 1,'last')]})).results[0].success).toBe(true);
   });
 });
+
+describe('Explorer sync', () => {
+  const id = 'explorer-folder-' + uuidOp('folder');
+  const title = JSON.stringify(['files']);
+  const folder = (clock: number, scope = {kind:'files'} as {kind:string; project_id?:string}) => ({
+    op_id: uuidOp('folder-' + clock), pk:id, table_name:'posts', operation:'put',
+    payload:{id, post_type:'or3:explorer-folder', title: scope.kind==='files' ? title : JSON.stringify(['project',scope.project_id]),
+      content:JSON.stringify({version:1, name:'Folder', parent_id:null, scope}),
+      created_at:1,updated_at:1,deleted:false,clock}, device_id:'dev', hlc:clock+':0:dev', clock,
+  });
+  const invoke = (name: string, ctx: unknown, args: object) =>
+    (syncFunctions[name] as RegisteredFunction)._handler(ctx, {workspace_id:'ws-1',...args});
+  it('requires a capable reader and writer even when deleting or changing a folder to a document', async () => {
+    const {ctx,tables} = createFixture('editor');
+    expect(await invoke('explorerCapability',ctx,{})).toBe('v1');
+    const ops=[folder(1)];
+    await expect(invoke('push',ctx,{ops})).rejects.toMatchObject({data:{statusCode:426}});
+    const upgraded = {explorer_capability:'v1'};
+    const pushed=await invoke('push',ctx,{ops,...upgraded});
+    expect(pushed.results[0]).toMatchObject({applied:true});
+    const pull={cursor:5,limit:5};
+    await expect(invoke('pullChecked',ctx,pull)).rejects.toMatchObject({data:{statusCode:426}});
+    expect((await invoke('pullChecked',ctx,{...pull,...upgraded})).changes[0].pk).toBe(id);
+    await expect(invoke('snapshot',ctx,{page_size:1,tables:['posts']})).rejects.toMatchObject({data:{statusCode:426}});
+    const renamed=folder(2);
+    renamed.payload.post_type='doc';
+    expect((await invoke('push',ctx,{...upgraded,ops:[renamed]})).results[0].success).toBe(false);
+    const deletion={...folder(3),operation:'delete',payload:undefined};
+    await expect(invoke('push',ctx,{ops:[deletion]})).rejects.toMatchObject({data:{statusCode:426}});
+    expect(tables.change_log).toHaveLength(1);
+    expect((await invoke('push',ctx,{...upgraded,ops:[deletion]})).results[0].applied).toBe(true);
+    await expect(invoke('snapshot',ctx,{page_size:10,tables:['posts']})).rejects.toMatchObject({data:{statusCode:426}});
+  });
+  it('rejects same-batch scope replacement and validates the placement digest', async () => {
+    const {ctx}=createFixture('editor');
+    const push = (...ops: unknown[]) => invoke('push',ctx,{ops,explorer_capability:'v1'});
+    const response=await push(folder(1),folder(2,{kind:'project',project_id:'other'}));
+    expect(response.results.map((r:any)=>r.success)).toEqual([true,false]);
+    const {createHash}=await import('node:crypto');
+    const pk='explorer-placement-'+createHash('sha256').update(JSON.stringify([title,'file','f'])).digest('hex');
+    const item = (key:string,clock:number) => ({...folder(clock),pk:key,payload:{...folder(clock).payload,
+      id:key,post_type:'or3:explorer-placement',
+      content:JSON.stringify({version:1,scope:{kind:'files'},parent_id:id,item:{kind:'file',item_id:'f'}})}});
+    expect((await push(item('explorer-placement-'+'0'.repeat(64),3))).results[0].success).toBe(false);
+    expect((await push(item(pk,4))).results[0].success).toBe(true);
+  });
+});

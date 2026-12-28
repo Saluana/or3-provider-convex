@@ -46,6 +46,7 @@ export const convexApiContractNames = [
     'storage:deletionCapability',
     'sync:pull',
     'sync:pullChecked',
+    'sync:explorerCapability',
     'sync:getHistoryIncarnation',
     'sync:retainUnavailableRecord',
     'sync:queryCanonicalStorage',

@@ -3,6 +3,7 @@ import { historyArgs, readHistory, fenceHistory, changedHistory, requireHistoryC
 import { assertIdentity, readDefect, retainEvidence } from './syncUnavailable';
 import { PullResponseSchema, SnapshotResponseSchema, PushResultItemSchema } from './syncContract/shared/sync/schemas';
 import { assertStorageNotDeleted } from './storageDeletion';
+import { checkExplorerPage, checkExplorerWrite } from './explorer';
 import { hasWorkspaceItemSemantics, requireWorkspaceItemCapability } from './workspaceItemCapability';
 /**
  * @module convex/sync
@@ -1253,6 +1254,7 @@ const pushArgs = {
         ...historyArgs,
         stored_record_capability: v.optional(v.string()),
         workspace_item_capability: v.optional(v.literal('v1')),
+        explorer_capability: v.optional(v.literal('v1')),
         ops: v.array(
             v.object({
                 op_id: v.string(),
@@ -1356,6 +1358,7 @@ async function applyPush(ctx: MutationCtx, args: Infer<typeof pushArgumentValida
         // apply/winner reads and preimages conservatively against the same cap.
         // Keep 2 MiB for bounded authorization/counter/evidence headers.
         let remainingBytes = 14 * 1024 * 1024;
+        const explorerScopes = new Map<string, string>();
         const existingLogs: Array<Awaited<ReturnType<typeof readPushReceipt>>> = [];
         for (const group of groups.values()) {
             if (group.conflicting) {
@@ -1385,6 +1388,10 @@ async function applyPush(ctx: MutationCtx, args: Infer<typeof pushArgumentValida
             remainingBytes -= (sources.row ? 6 * getConvexSize(sources.row as Value) : 0) +
                 (sources.tombstone ? 4 * getConvexSize(sources.tombstone) : 0) +
                 4 * getConvexSize(group.op as Value);
+            if (!await checkExplorerWrite(args.explorer_capability, group.op, sources.row, explorerScopes)) {
+                failGroup(group.indices, group.op, 'Invalid workspace folder record');
+                continue;
+            }
             // Known foreign ownership is an authorization failure, never an
             // evidence reference or a winner containing another user's data.
             if (group.op.table_name === 'notifications' && sources.row?.user_id && sources.row.user_id !== String(callerUserId)) {
@@ -2229,6 +2236,7 @@ const snapshotArgs = {
     ...historyArgs,
     workspace_id: v.id('workspaces'),
     workspace_item_capability: v.optional(v.literal('v1')),
+    explorer_capability: v.optional(v.literal('v1')),
     page_size: v.number(),
     page_token: v.optional(v.string()),
     tables: v.optional(v.array(v.string())),
@@ -2271,6 +2279,7 @@ type SnapshotPageResponse = {
 async function captureSnapshot(ctx: MutationCtx, args: {
     workspace_id: Id<'workspaces'>;
     workspace_item_capability?: 'v1';
+    explorer_capability?: 'v1';
     history_incarnation?: string | null;
     history_incarnation_capability?: string;
     unavailable_record_capability?: string;
@@ -2340,6 +2349,7 @@ async function captureSnapshot(ctx: MutationCtx, args: {
             let offset = 0;
             for (const chunk of cached) { bytes.set(new Uint8Array(chunk.data), offset); offset += chunk.data.byteLength; }
             const response = JSON.parse(new TextDecoder().decode(bytes)) as SnapshotPageResponse;
+            checkExplorerPage(args.explorer_capability, response.items, response.unavailable);
             if (response.items.some((item) => item.kind === 'row' && hasWorkspaceItemSemantics(item.tableName, item.payload))) requireWorkspaceItemCapability(args.workspace_item_capability);
             return response;
         }
@@ -2470,6 +2480,7 @@ async function captureSnapshot(ctx: MutationCtx, args: {
           })
         : null;
 
+    checkExplorerPage(args.explorer_capability, items, unavailable);
     if (items.some(item => item.kind === 'row' && hasWorkspaceItemSemantics(item.tableName, item.payload))) requireWorkspaceItemCapability(args.workspace_item_capability);
     const response: SnapshotPageResponse = {
         historyIncarnation,
@@ -2792,6 +2803,15 @@ export const queryCanonicalStorage = query({
 // SYNC QUERIES
 // ============================================================
 
+export const explorerCapability = query({
+    args: { workspace_id: v.id('workspaces') },
+    handler: async (ctx, args) => {
+        await requireSyncReadAccess(ctx, args.workspace_id);
+        await readHistory(ctx);
+        return 'v1' as const;
+    },
+});
+
 /**
  * `sync.pullChecked` (mutation)
  *
@@ -2802,7 +2822,7 @@ export const queryCanonicalStorage = query({
  * - Results are ordered by `server_version` ascending
  * - `tables` can be used to filter specific tables
  */
-const pullArgs = { workspace_id: v.id('workspaces'), workspace_item_capability: v.optional(v.literal('v1')),
+const pullArgs = { explorer_capability: v.optional(v.literal('v1')), workspace_id: v.id('workspaces'), workspace_item_capability: v.optional(v.literal('v1')),
     ...historyArgs, cursor: v.number(), limit: v.number(), tables: v.optional(v.array(v.string())) };
 /** Preserve the old query address solely as an explicit client update boundary. */
 export const pull = query({ args: pullArgs, handler: async (ctx, args) => {
@@ -2858,6 +2878,7 @@ export const pullChecked = mutation({
             } else if (visible && selected) changes.push(wire);
             nextCursor = row.server_version; consumed++;
         }
+        checkExplorerPage(args.explorer_capability, changes, unavailable);
         if (changes.some(change => hasWorkspaceItemSemantics(change.tableName, change.payload))) requireWorkspaceItemCapability(args.workspace_item_capability);
         const response = { historyIncarnation, changes, unavailable, nextCursor,
             hasMore: consumed < page.rows.length || page.hasMore, ...retention };
@@ -3232,7 +3253,7 @@ export const repairUnavailable = internalMutation({
         const payload = operation === 'put' && replacement && typeof replacement === 'object' && !Array.isArray(replacement)
             ? { ...replacement, [getPkField(evidence.table_name)]: evidence.pk, clock, hlc, op_id: opId } : replacement;
         const result = await applyPush(ctx, { workspace_id: args.workspace_id, history_incarnation: historyIncarnation,
-            history_incarnation_capability: 'incarnation-v1', unavailable_record_capability: 'unavailable-v1', stored_record_capability: 'stored-record-v1', workspace_item_capability: 'v1',
+            history_incarnation_capability: 'incarnation-v1', unavailable_record_capability: 'unavailable-v1', stored_record_capability: 'stored-record-v1', workspace_item_capability: 'v1', explorer_capability: 'v1',
             ops: [{ op_id: opId, table_name: evidence.table_name, pk: evidence.pk, operation, payload, clock, hlc, device_id: 'operator-repair' }] });
         if (!result.results[0]?.success || !result.results[0]?.applied) throw new Error('Repair rejected; evidence remains unresolved');
         await ctx.db.patch(evidence._id, { status: 'repaired', repaired_op_id: opId });

@@ -207,6 +207,7 @@ export function createConvexSyncProvider(client: ConvexClient): SyncProvider {
             const result = await requestWithSignal(() => client.mutation(api.sync.pullChecked, {
                 workspace_id: request.scope.workspaceId as Id<'workspaces'>,
                 workspace_item_capability: 'v1',
+                explorer_capability: 'v1',
                 ...protocolArgs(request.historyIncarnation),
                 cursor: request.cursor,
                 limit: request.limit,
@@ -237,6 +238,7 @@ export function createConvexSyncProvider(client: ConvexClient): SyncProvider {
             const result = await requestWithSignal(() => client.mutation(api.sync.snapshot, {
                 workspace_id: request.scope.workspaceId as Id<'workspaces'>,
                 workspace_item_capability: 'v1',
+                explorer_capability: 'v1',
                 ...protocolArgs(request.historyIncarnation),
                 page_size: request.pageSize,
                 page_token: request.pageToken,
@@ -257,6 +259,7 @@ export function createConvexSyncProvider(client: ConvexClient): SyncProvider {
             const result = await requestWithSignal(() => client.mutation(api.sync.push, {
                 workspace_id: batch.scope.workspaceId as Id<'workspaces'>,
                 workspace_item_capability: 'v1',
+                explorer_capability: 'v1',
                 stored_record_capability: 'stored-record-v1',
                 ...protocolArgs(batch.historyIncarnation),
                 ops: batch.ops.map((op: PendingOp) => ({

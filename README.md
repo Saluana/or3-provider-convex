@@ -947,3 +947,7 @@ Change-log cleanup rechecks the oldest retained version on every page and stops 
 A delete must win against both the materialized row and its tombstone before starting a new retention interval. A winning delete that precedes the first put creates a tombstone. Losing operations and retries report the current winner without renewing retention.
 
 Direct subscriptions forward watch and checked-pull failures to the host’s `onError` handler for recovery. Late callbacks from a disposed watch are ignored. A failed local page acknowledgement leaves the cursor unchanged.
+
+### Explorer folders
+
+The gateway checks the selected workspace and deployed backend for Explorer v1. Updated direct and gateway clients can synchronize folder and placement posts. Older clients receive an update request before reading or writing folder records, including deletions and cached snapshot pages. The backend verifies placement IDs, folder names and immutable scope. Restore archives containing folders only after deploying the matching templates.

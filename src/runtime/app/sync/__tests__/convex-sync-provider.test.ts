@@ -12,7 +12,7 @@ describe('Convex direct checked delivery', () => {
         const marker = { tableName: 'kv', pk: 'bad', originalKind: 'put', serverVersion: 2, evidenceRef: 'e1', reason: 'invalid_payload' };
         mutation.mockResolvedValue({ ...empty, unavailable: [marker], nextCursor: 2 });
         expect(await provider.pull({ scope: { workspaceId: 'ws' }, historyIncarnation: history, cursor: 0, limit: 10 })).toMatchObject({ historyIncarnation: history, unavailable: [marker] });
-        expect(mutation).toHaveBeenCalledWith('sync.pullChecked', expect.objectContaining({ history_incarnation: history, history_incarnation_capability: 'incarnation-v1', unavailable_record_capability: 'unavailable-v1' }));
+        expect(mutation).toHaveBeenCalledWith('sync.pullChecked', expect.objectContaining({ explorer_capability: 'v1', history_incarnation: history, history_incarnation_capability: 'incarnation-v1', unavailable_record_capability: 'unavailable-v1' }));
         const error = Object.assign(new Error('reset'), { data: { code: 'OR3_SYNC_HISTORY_CHANGED', historyIncarnation: 'next', requiresSnapshot: true } });
         mutation.mockRejectedValue(error);
         await expect(provider.push({ scope: { workspaceId: 'ws' }, historyIncarnation: history, ops: [] })).rejects.toBe(error);

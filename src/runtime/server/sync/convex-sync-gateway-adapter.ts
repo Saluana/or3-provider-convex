@@ -432,6 +432,12 @@ export class ConvexSyncGatewayAdapter implements SyncGatewayAdapter {
         } catch (error) { throwAsConvexServiceUnavailable(error, 'Evidence repair unavailable'); }
     }
 
+    async getExplorerCapability(event: H3Event, scope: { workspaceId: string }): Promise<'v1' | undefined> {
+        const client = await getSyncGatewayClient(event);
+        const capability = await client.query(api.sync.explorerCapability, { workspace_id: toWorkspaceId(scope.workspaceId) });
+        return capability === 'v1' ? capability : undefined;
+    }
+
     async getHistoryIncarnation(event: H3Event, scope: { workspaceId: string }): Promise<string> {
         const client = await getSyncGatewayClient(event);
         return await client.query(api.sync.getHistoryIncarnation, { workspace_id: toWorkspaceId(scope.workspaceId) });
@@ -444,6 +450,7 @@ export class ConvexSyncGatewayAdapter implements SyncGatewayAdapter {
                 client.mutation(api.sync.pullChecked, {
                     workspace_id: toWorkspaceId(input.scope.workspaceId),
                     workspace_item_capability: input.workspaceItemCapability,
+                    explorer_capability: input.explorerCapability,
                     history_incarnation: input.historyIncarnation,
                     history_incarnation_capability: 'incarnation-v1',
                     unavailable_record_capability: 'unavailable-v1',
@@ -483,6 +490,7 @@ export class ConvexSyncGatewayAdapter implements SyncGatewayAdapter {
                 client.mutation(api.sync.snapshot, {
                     workspace_id: toWorkspaceId(input.scope.workspaceId),
                     workspace_item_capability: input.workspaceItemCapability,
+                    explorer_capability: input.explorerCapability,
                     history_incarnation: input.historyIncarnation,
                     history_incarnation_capability: 'incarnation-v1',
                     unavailable_record_capability: 'unavailable-v1',
@@ -505,6 +513,7 @@ export class ConvexSyncGatewayAdapter implements SyncGatewayAdapter {
                 client.mutation(internalApi.sync.backupSnapshot, {
                     workspace_id: toWorkspaceId(input.scope.workspaceId),
                     workspace_item_capability: input.workspaceItemCapability,
+                    explorer_capability: input.explorerCapability,
                     history_incarnation: input.historyIncarnation,
                     history_incarnation_capability: 'incarnation-v1',
                     unavailable_record_capability: 'unavailable-v1',
@@ -546,6 +555,7 @@ export class ConvexSyncGatewayAdapter implements SyncGatewayAdapter {
                 client.mutation(api.sync.push, {
                     workspace_id: toWorkspaceId(input.scope.workspaceId),
                     workspace_item_capability: input.workspaceItemCapability,
+                    explorer_capability: input.explorerCapability,
                     stored_record_capability: input.storedRecordCapability,
                     history_incarnation: input.historyIncarnation,
                     history_incarnation_capability: 'incarnation-v1',
