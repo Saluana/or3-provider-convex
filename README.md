@@ -955,3 +955,7 @@ Direct subscriptions forward watch and checked-pull failures to the host’s `on
 ### Explorer folders
 
 The gateway checks the selected workspace and deployed backend for Explorer v1. Updated direct and gateway clients can synchronize folder and placement posts. Older clients receive an update request before reading or writing folder records, including deletions and cached snapshot pages. The backend verifies placement IDs, folder names and immutable scope. Restore archives containing folders only after deploying the matching templates.
+
+### Background history delivery
+
+When admission finishes, the job owner’s current status determines the next phase within the Convex mutation. A stopped or failed job goes directly to pending finalization. A late admission response cannot reopen a settled job.

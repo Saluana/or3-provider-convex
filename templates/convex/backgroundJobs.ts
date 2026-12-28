@@ -386,6 +386,49 @@ export const findByIdempotencyKey = internalQuery({
     },
 });
 
+function projectJob(job: Doc<'background_jobs'>) {
+    return {
+        id: job._id,
+        userId: job.user_id,
+        threadId: job.thread_id,
+        messageId: job.message_id,
+        model: job.model,
+        kind: job.kind,
+        status: job.status,
+        content: job.content,
+        reasoning: job.reasoning ?? '',
+        usage: readRequestUsage(job.usage),
+        generation_id: job.generation_id,
+        history_phase: job.history_phase,
+        sync_provider_id: job.sync_provider_id,
+        chunksReceived: job.chunks_received,
+        startedAt: job.started_at,
+        lastActivityAt: job.last_activity_at ?? job.started_at,
+        completedAt: job.completed_at,
+        error: job.error,
+        tool_calls: job.tool_calls,
+        workflow_state: job.workflow_state,
+        execution: job.execution,
+        leaseOwner: job.lease_owner,
+        leaseExpiresAt: job.lease_expires_at,
+        attempts: job.attempts ?? 0,
+    };
+}
+
+/** Stop and admission can settle in either order. Decide eligibility from
+ * the owned job and return that exact state in the same transaction. */
+export const completeAdmissionHistoryPhase = internalMutation({
+    args: { job_id: v.id('background_jobs'), user_id: v.string() },
+    handler: async (ctx, args) => {
+        const job = await ctx.db.get(args.job_id);
+        if (!job || job.user_id !== args.user_id) return null;
+        if (job.history_phase !== 'admission_pending') return projectJob(job);
+        const phase = job.status === 'streaming' ? 'ready' : 'finalization_pending';
+        await patchJob(ctx, job._id, { history_phase: phase });
+        return projectJob({ ...job, history_phase: phase });
+    },
+});
+
 export const get = internalQuery({
     args: {
         job_id: v.id('background_jobs'),
@@ -399,32 +442,7 @@ export const get = internalQuery({
             return null;
         }
 
-        return {
-            id: job._id,
-            userId: job.user_id,
-            threadId: job.thread_id,
-            messageId: job.message_id,
-            model: job.model,
-            kind: job.kind,
-            status: job.status,
-            content: job.content,
-            reasoning: job.reasoning ?? '',
-            usage: readRequestUsage(job.usage),
-            generation_id: job.generation_id,
-            history_phase: job.history_phase,
-            sync_provider_id: job.sync_provider_id,
-            chunksReceived: job.chunks_received,
-            startedAt: job.started_at,
-            lastActivityAt: job.last_activity_at ?? job.started_at,
-            completedAt: job.completed_at,
-            error: job.error,
-            tool_calls: job.tool_calls,
-            workflow_state: job.workflow_state,
-            execution: job.execution,
-            leaseOwner: job.lease_owner,
-            leaseExpiresAt: job.lease_expires_at,
-            attempts: job.attempts ?? 0,
-        };
+        return projectJob(job);
     },
 });
 
