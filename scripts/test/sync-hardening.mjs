@@ -28,6 +28,24 @@ await cp(join(host, 'shared'), join(root, 'shared'), { recursive: true });
 await Bun.write(join(root, 'package.json'), JSON.stringify({ private: true, type: 'module', dependencies: { convex: '1.48.0' } }));
 await import('node:fs/promises').then(({ symlink }) => symlink(join(provider, 'node_modules'), join(root, 'node_modules')));
 await writeFile(join(root, 'convex/auth.config.ts'), 'export default { providers: [] };\n');
+// Do not copy inbox-only table references into the pre-inbox upgrade fixture.
+await writeFile(join(root, 'convex/inboxProbe.ts'), `
+import { internalMutation } from './_generated/server';
+import { v } from 'convex/values';
+export const agentFixture=internalMutation({args:{id:v.string(),change:v.string()},handler:async(ctx,args)=>{
+ const g=await ctx.db.query('mcp_grants').withIndex('by_key',q=>q.eq('id',args.id)).unique();
+ if(!g)throw Error('Missing test grant');
+ if(args.change==='age'){
+   if(!g.pending)throw Error('Missing test request');
+   const row=await ctx.db.query('mcp_turns').withIndex('by_request',q=>q.eq('agent',args.id).eq('request',g.pending)).unique();
+   if(!row)throw Error('Missing test turn');
+   await ctx.db.patch(row._id,{due:1,created:1});
+ }else if(args.change==='rejoin'){
+   await ctx.db.delete(g.member);
+   await ctx.db.insert('workspace_members',{user_id:g.owner,workspace_id:g.workspace,role:'editor',created_at:1});
+ }else if(args.change==='viewer')await ctx.db.patch(g.member,{role:'viewer'});
+}});
+`);
 await writeFile(join(root, 'convex/syncProbe.ts'), `
 import { internalMutation, internalQuery } from './_generated/server';
 import { v, getConvexSize } from 'convex/values';
@@ -46,16 +64,6 @@ export const seed=internalMutation({args:{},handler:async(ctx)=>{
  const row=await ctx.db.insert('kv',{workspace_id:workspace,id:'a',name:'setting',value:'old',deleted:false,created_at:1,updated_at:1,clock:5,hlc:'5:0:dev',op_id:'00000000-0000-4000-a000-000000000005',server_version:5});
  await ctx.db.insert('kv',{workspace_id:workspace,id:'z',name:'legacy',value:'retained',deleted:false,created_at:1,updated_at:1,clock:1,hlc:'1:0:dev'});
  return {workspace,user,other,row};
-}});
-export const agentFixture=internalMutation({args:{id:v.string(),change:v.string()},handler:async(ctx,args)=>{
- const g=await (ctx.db as any).query('mcp_grants').withIndex('by_key',(q:any)=>q.eq('id',args.id)).unique();
- if(args.change==='age'){
-   const row=await (ctx.db as any).query('mcp_turns').withIndex('by_request',(q:any)=>q.eq('agent',args.id).eq('request',g.pending)).unique();
-   await ctx.db.patch(row._id,{due:1,created:1});
- }else if(args.change==='rejoin'){
-   await ctx.db.delete(g.member);
-   await ctx.db.insert('workspace_members',{user_id:g.owner,workspace_id:g.workspace,role:'editor',created_at:1});
- }else if(args.change==='viewer')await ctx.db.patch(g.member,{role:'viewer'});
 }});
 export const invoke=internalMutation({args:{workspace:v.id('workspaces'),name:v.string(),input:v.any(),actor:v.optional(v.string()),fail_after:v.optional(v.boolean()),fail_write:v.optional(v.boolean()),fail_evidence:v.optional(v.boolean())},handler:async(ctx,args)=>{
  const context=actor(ctx,args.workspace+(args.actor??'a'));
