@@ -1885,3 +1885,22 @@ describe('delete ordering and retention', () => {
     expect(tables.kv[0]!.clock).toBe(2);
   });
 });
+
+describe('host clock limits', () => {
+  it('rejects terminal increments and reserves the empty-log retention boundary for a batch', async () => {
+    const {ctx,tables} = createFixture('editor');
+    const push = (syncFunctions.push as RegisteredFunction)._handler;
+    const op = (clock: number, pk: string) => ({
+      op_id: uuidOp(pk), table_name: 'kv', operation:'put', pk, clock,
+      device_id:'dev', hlc:'1:0:dev', payload:{id:pk,name:pk,deleted:false,clock,created_at:1,updated_at:1}
+    });
+    const result = await push(ctx,{workspace_id:'ws-1',ops:[op(Number.MAX_SAFE_INTEGER,'overflow')]});
+    expect(result.results[0]).toMatchObject({success:false,errorCode:'VALIDATION_ERROR'});
+    const counter = tables.server_version_counter[0]!;
+    counter.value = Number.MAX_SAFE_INTEGER - 2;
+    await expect(push(ctx,{workspace_id:'ws-1',ops:[op(1,'one'), op(1,'two')]})).rejects.toThrow('Sync version exhausted');
+    expect(counter.value).toBe(Number.MAX_SAFE_INTEGER - 2);
+    expect(tables.change_log).toHaveLength(0);
+    expect((await push(ctx,{workspace_id:'ws-1',ops:[op(Number.MAX_SAFE_INTEGER - 1,'last')]})).results[0].success).toBe(true);
+  });
+});

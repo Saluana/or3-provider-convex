@@ -486,6 +486,9 @@ try {
   await assert.rejects(client.mutation(anyApi.backgroundJobs.create,input),/Invalid payload/);
   assert.equal(await client.query(anyApi.syncProbe.jobCount,{user:f.user}),0);
   record.created_at=1;record.updated_at=1;
+  // The host accepts legacy messages missing these fields. Validate the same
+  // defaults without mutating the immutable history used for receipt replay.
+  delete record.deleted; delete record.order_key;
   history.generationId='g'.repeat(246);
   await assert.rejects(client.mutation(anyApi.backgroundJobs.create,input),/Invalid sync stamp/);
   assert.equal(await client.query(anyApi.syncProbe.jobCount,{user:f.user}),0);
