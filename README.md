@@ -945,3 +945,5 @@ An older installed adapter without this method continues to use inline requests.
 Change-log cleanup rechecks the oldest retained version on every page and stops at the first recent or unacknowledged entry. Checked pulls verify physical versions before filtering tables or private notifications. Missing versions trigger snapshot recovery at the original cursor. Deploy the matching backend templates to apply these checks.
 
 A delete must win against both the materialized row and its tombstone before starting a new retention interval. A winning delete that precedes the first put creates a tombstone. Losing operations and retries report the current winner without renewing retention.
+
+Direct subscriptions forward watch and checked-pull failures to the host’s `onError` handler for recovery. Late callbacks from a disposed watch are ignored. A failed local page acknowledgement leaves the cursor unchanged.

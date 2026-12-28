@@ -123,16 +123,36 @@ export function createConvexSyncProvider(client: ConvexClient): SyncProvider {
             let pending = false;
             const startWatch = (): (() => void) => {
                 const watchGeneration = ++generation;
+                const active = () => !disposed && generation === watchGeneration;
+                const transportFailure = async (error: unknown) => {
+                    if (!active()) return;
+                    if (!options?.onError) {
+                        console.error('[convex-sync] Watch failed:', error);
+                        return;
+                    }
+                    // The host owns protocol pauses and reconnects. Invalidate this
+                    // watch immediately, including outstanding pulls and late callbacks.
+                    generation++;
+                    try { await options.onError(error); }
+                    catch (failure) { console.error('[convex-sync] Recovery callback failed:', failure); }
+                };
                 const deliver = async () => {
-                    if (delivering) return;
+                    if (delivering || !active()) return;
                     delivering = true;
                     try {
                         while (pending && !disposed && generation === watchGeneration) {
                             pending = false;
                             const fromCursor = currentCursor;
-                            const page = await thisProvider.pull({ scope, cursor: fromCursor, limit,
-                                tables, historyIncarnation: options?.historyIncarnation });
-                            if (disposed || generation !== watchGeneration) return;
+                            let page: PullResponse;
+                            try {
+                                page = await thisProvider.pull({ scope, cursor: fromCursor, limit,
+                                    tables, historyIncarnation: options?.historyIncarnation });
+                            } catch (error) {
+                                await transportFailure(error);
+                                return;
+                            }
+                            if (!active()) return;
+                            // The page owner already handles local apply failures.
                             if (options?.onPage) await options.onPage(fromCursor, page);
                             else if (page.unavailable?.length || page.requiresSnapshot) throw new Error('Checked sync page acknowledgement required');
                             else await onChanges(page.changes);
@@ -150,7 +170,7 @@ export function createConvexSyncProvider(client: ConvexClient): SyncProvider {
                 }, () => {
                     if (disposed || generation !== watchGeneration) return;
                     pending = true; void deliver();
-                }, error => { console.error('[convex-sync] Watch failed:', error); });
+                }, error => { void transportFailure(error); });
             };
 
             unwatch = startWatch();
