@@ -671,6 +671,7 @@ export default defineSchema({
         usage: v.optional(requestUsageValidator), // Last measured provider request
         generation_id: v.optional(v.string()), // Stable generation identity
         history_waiting: v.optional(v.boolean()),
+        restart_after: v.optional(v.number()),
         history_phase: v.optional(v.string()), // Canonical history phase
         history_retry_at: v.optional(v.number()),
         delegation_parent: v.optional(v.id('background_jobs')),
@@ -694,6 +695,9 @@ export default defineSchema({
         .index('by_user', ['user_id'])
         .index('by_status', ['status'])
         .index('by_history_phase', ['history_phase'])
+        .index('by_restart_wait', ['restart_after', 'delegation_deadline'])
+        .index('by_restart_status', ['restart_after', 'status'])
+        .index('by_restart_history', ['restart_after', 'history_phase'])
         .index('by_available_history', ['history_phase', 'history_waiting', 'history_retry_at'])
         .index('by_delegation_parent', ['delegation_parent'])
         .index('by_delegation_due', ['delegation_due'])

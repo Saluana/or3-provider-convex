@@ -181,7 +181,7 @@ export const create = internalMutation({
                     existing.kind !== 'workflow' &&
                     existing.execution === undefined
                 ) {
-                    await patchJob(ctx, existing._id, {
+                    await patchJob(ctx, existing, {
                         status: 'error',
                         error:
                             'Background job predates durable recovery. Retry the message.',
@@ -238,7 +238,7 @@ export const create = internalMutation({
         for (const job of active) {
             if (job.kind === 'workflow' || job.execution !== undefined)
                 continue;
-            await patchJob(ctx, job._id, {
+            await patchJob(ctx, job, {
                 status: 'error',
                 error:
                     'Background job predates durable recovery. Retry the message.',
@@ -400,7 +400,7 @@ export const completeAdmissionHistoryPhase = internalMutation({
         if (!job || job.user_id !== args.user_id) return null;
         if (job.history_phase !== 'admission_pending') return projectJob(job);
         const phase = job.status === 'streaming' ? 'ready' : 'finalization_pending';
-        await patchJob(ctx, job._id, { history_phase: phase });
+        await patchJob(ctx, job, { history_phase: phase });
         return projectJob({ ...job, history_phase: phase });
     },
 });
@@ -505,7 +505,7 @@ export const update = internalMutation({
         }
 
         if (Object.keys(patch).length > 0) {
-            await patchJob(ctx, args.job_id, patch);
+            await patchJob(ctx, job, patch);
         }
         return true;
     },
@@ -548,7 +548,7 @@ export const complete = internalMutation({
         if (args.workflow_state !== undefined) {
             patch.workflow_state = args.workflow_state;
         }
-        await patchJob(ctx, args.job_id, patch);
+        await patchJob(ctx, job, patch);
         return true;
     },
 });
@@ -576,7 +576,7 @@ export const fail = internalMutation({
             return false;
         }
 
-        await patchJob(ctx, args.job_id, {
+        await patchJob(ctx, job, {
             status: 'error',
             error: args.error,
             completed_at: Date.now(),
@@ -635,7 +635,7 @@ export const saveTerminalSnapshot = internalMutation({
         }
         const usage = readRequestUsage(args.usage);
         if (usage) patch.usage = usage;
-        await patchJob(ctx, args.job_id, patch);
+        await patchJob(ctx, job, patch);
         return true;
     },
 });
@@ -658,7 +658,7 @@ export const setHistoryPhase = internalMutation({
         if (!job) return false;
         const current = job.history_phase ?? 'ready';
         if (args.from && !args.from.includes(current)) return false;
-        await patchJob(ctx, args.job_id, { history_phase: args.phase });
+        await patchJob(ctx, job, { history_phase: args.phase });
         return true;
     },
 });
@@ -739,7 +739,7 @@ export const claim = internalMutation({
             leaseExpiresAt,
             now
         );
-        await patchJob(ctx, job._id, patch);
+        await patchJob(ctx, job, patch);
         return result;
     },
 });
@@ -758,7 +758,7 @@ export const claimNext = internalMutation({
         const job = candidates.find(candidate => hasWorkerSlot(candidate, slots, args.limits));
         if (!job) return null;
         const { patch, result } = claimJobRecord(job, args.lease_owner, leaseExpiresAt, now);
-        await patchJob(ctx, job._id, patch);
+        await patchJob(ctx, job, patch);
         return result;
     },
 });
@@ -781,7 +781,7 @@ export const renewLease = internalMutation({
         ) {
             return false;
         }
-        await patchJob(ctx, job._id, {
+        await patchJob(ctx, job, {
             ...(isWait(job) && { delegation_due: now + Math.max(1, args.lease_ms) }),
             lease_expires_at: now + Math.max(1, args.lease_ms),
             last_activity_at: now
@@ -807,7 +807,7 @@ export const updateExecution = internalMutation({
         ) {
             return false;
         }
-        await patchJob(ctx, job._id, {
+        await patchJob(ctx, job, {
             execution: args.execution,
             last_activity_at: Date.now()
         });
@@ -851,7 +851,7 @@ export const claimClientTool = internalMutation({
                 claimFingerprint: pending.argumentFingerprint,
             },
         };
-        await patchJob(ctx, job._id, {
+        await patchJob(ctx, job, {
             execution: nextExecution,
             last_activity_at: now,
         });
@@ -904,7 +904,7 @@ export const settleClientTool = internalMutation({
             (pending.claimFingerprint !== undefined &&
                 pending.argumentFingerprint !== pending.claimFingerprint)
         ) return false;
-        await patchJob(ctx, job._id, {
+        await patchJob(ctx, job, {
             execution: args.execution,
             tool_calls: args.tool_calls,
             lease_owner: undefined,
@@ -928,11 +928,11 @@ async function stopStreamingJob(ctx: MutationCtx, job: Doc<'background_jobs'>) {
     const now = Date.now();
     if (!isWait(job) && job.kind !== 'workflow' && job.execution && !job.execution.clientToolCall &&
         job.lease_owner && (job.lease_expires_at ?? 0) > now) {
-        await patchJob(ctx, job._id, { execution: { ...job.execution,
+        await patchJob(ctx, job, { execution: { ...job.execution,
             cancellationRequestedAt: job.execution.cancellationRequestedAt ?? now } });
         return;
     }
-    await patchJob(ctx, job._id, {
+    await patchJob(ctx, job, {
         ...(isWait(job) ? { delegation_due: now,
             execution: { ...job.execution, delegationWait: { ...job.execution.delegationWait, nextCheckAt: now } } } : {}),
         status: 'aborted', completed_at: now, last_activity_at: now, lease_owner: undefined, lease_expires_at: undefined,
@@ -1013,7 +1013,7 @@ export const cleanup = internalMutation({
             if (isWait(job)) continue;
             const idleAge = now - (job.last_activity_at ?? job.started_at);
             if (job.kind !== 'workflow' && job.execution === undefined) {
-                await patchJob(ctx, job._id, {
+                await patchJob(ctx, job, {
                     status: 'error',
                     error:
                         'Background job predates durable recovery. Retry the message.',
@@ -1026,7 +1026,7 @@ export const cleanup = internalMutation({
                 });
                 cleaned++;
             } else if (idleAge > timeoutMs) {
-                await patchJob(ctx, job._id, {
+                await patchJob(ctx, job, {
                     status: 'error',
                     lease_owner: undefined, lease_expires_at: undefined,
                     error: job.execution?.delegationDispatch === undefined ? 'Job timed out' : JSON.stringify({
@@ -1103,19 +1103,27 @@ export const getActiveCount = internalQuery({
 export const getShutdownBlockerCount = internalQuery({
     args: { allow_persisted_delegation: v.optional(v.boolean()) },
     handler: async (ctx, args) => {
+        const jobs = () => ctx.db.query('background_jobs');
+        if (!args.allow_persisted_delegation) {
+            if (await jobs().withIndex('by_status', q => q.eq('status', 'streaming')).first()) return 1;
+            if (await jobs().withIndex('by_delegation_deadline', q => q.gt('delegation_deadline', undefined)).first()) return 1;
+            for (const phase of ['admission_pending', 'finalization_pending']) {
+                if (await jobs().withIndex('by_history_phase', q => q.eq('history_phase', phase)).first()) return 1;
+            }
+            return 0;
+        }
+
+        // Existing jobs without a restart marker stay conservative. A parked
+        // lease can expire between queries without any write to the job.
         const now = Date.now();
-        const blocks = (job: Doc<'background_jobs'>) => !args.allow_persisted_delegation ||
-            job.kind === 'workflow' || (job.lease_owner === undefined ? job.lease_expires_at !== undefined :
-                !Number.isSafeInteger(job.lease_expires_at) || job.lease_expires_at! > now) ||
-            !(job.delegation_deadline !== undefined ||
-                (job.status !== 'streaming' && job.execution?.delegationRecoveryPolicy === 'v1'));
-        for await (const job of ctx.db.query('background_jobs')
-            .withIndex('by_status', q => q.eq('status', 'streaming'))) if (blocks(job)) return 1;
-        for await (const job of ctx.db.query('background_jobs')
-            .withIndex('by_delegation_deadline', q => q.gt('delegation_deadline', undefined))) if (blocks(job)) return 1;
+        if (await jobs().withIndex('by_restart_status', q => q.gt('restart_after', now)).first()) return 1;
+        if (await jobs().withIndex('by_restart_wait', q =>
+            q.eq('restart_after', undefined).gt('delegation_deadline', undefined)).first()) return 1;
+        if (await jobs().withIndex('by_restart_status', q =>
+            q.eq('restart_after', undefined).eq('status', 'streaming')).first()) return 1;
         for (const phase of ['admission_pending', 'finalization_pending']) {
-            for await (const job of ctx.db.query('background_jobs')
-                .withIndex('by_history_phase', q => q.eq('history_phase', phase))) if (blocks(job)) return 1;
+            if (await jobs().withIndex('by_restart_history', q =>
+                q.eq('restart_after', undefined).eq('history_phase', phase)).first()) return 1;
         }
         return 0;
     },
@@ -1170,7 +1178,22 @@ async function readJobControl(ctx: QueryCtx | MutationCtx, jobId: Id<'background
 /** Small monotonic revision lets remote viewers skip unchanged large snapshots.
  * Lifecycle, output, tool state and usage changes advance it in the same mutation.
  */
-export async function patchJob(ctx: MutationCtx, jobId: Id<'background_jobs'>, patch: Record<string, any>) {
+export async function patchJob(ctx: MutationCtx, current: Doc<'background_jobs'>, patch: Record<string, any>) {
+    const jobId = current._id;
+    if (['status', 'history_phase', 'delegation_deadline', 'lease_owner', 'lease_expires_at', 'execution']
+        .some(key => key in patch)) {
+        const next = { ...current, ...patch };
+        const delegated = next.kind !== 'workflow' && (next.delegation_deadline !== undefined ||
+            (next.status !== 'streaming' && next.execution?.delegationRecoveryPolicy === 'v1' &&
+                (next.history_phase === 'admission_pending' || next.history_phase === 'finalization_pending')));
+        // An incomplete lease never grants permission to restart. A finished
+        // delegation drops the marker when its last pending phase settles.
+        patch.restart_after = !delegated ? undefined :
+            next.lease_owner === undefined && next.lease_expires_at === undefined ? 0 :
+            next.lease_owner && Number.isSafeInteger(next.lease_expires_at) && next.lease_expires_at! > 0
+                ? next.lease_expires_at : Number.MAX_SAFE_INTEGER;
+    }
+
     // Stopped parents must retain their child links until the coordinator
     // stages a terminal snapshot. Exclude them before the due queue's limit.
     if ('execution' in patch) {
@@ -1183,8 +1206,7 @@ export async function patchJob(ctx: MutationCtx, jobId: Id<'background_jobs'>, p
             (execution?.delegationWait !== undefined && !ready) ? true : undefined;
     }
     if (patch.history_phase !== undefined && !('history_retry_at' in patch)) {
-        const current = await ctx.db.get(jobId);
-        if (current?.history_phase !== patch.history_phase) {
+        if (current.history_phase !== patch.history_phase) {
             patch.history_retry_at = patch.history_phase === 'admission_pending' ||
                 patch.history_phase === 'finalization_pending' ? Date.now() : undefined;
         }
