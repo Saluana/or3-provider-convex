@@ -8,6 +8,7 @@
     "allowSyntheticDefaultImports": true,
     "target": "ESNext",
     "lib": ["ES2022", "dom"],
+    "types": ["node"],
     "forceConsistentCasingInFileNames": true,
     "module": "ESNext",
     "isolatedModules": true,

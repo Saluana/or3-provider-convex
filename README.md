@@ -342,6 +342,10 @@ deploy the updated schema and `sync.ts` together when upgrading.
 
 ## What `init` scaffolds
 
+The Convex scaffold explicitly includes Node declarations for environment
+variables on TypeScript 6. Keep `@types/node` available when typechecking the
+backend, including in a clean CI checkout.
+
 The `init` command installs the Convex backend into `convex/`:
 
 - `schema.ts` — full Convex schema (auth, sync, storage, admin, webhooks, rate limits, background jobs, connect)
