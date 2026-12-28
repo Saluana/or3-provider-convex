@@ -43,7 +43,7 @@ it.runIf(!!fixture)('qualifies cloud agents against an isolated deployment', asy
     transport.get.mockImplementation(createClient);
     const store = createConvexInboxStore();
     const actor = { workspace, owner };
-    const adjust = (id: string, change: string) => client.mutation(anyApi.syncProbe.agentFixture, { id, change });
+    const adjust = (id: string, change: string) => client.mutation(anyApi.inboxProbe.agentFixture, { id, change });
     const activate = async (binding: string) => {
         const { id } = await store.invite(actor, 'Agent', binding, 1);
         await expect(store.pair({ workspace, owner: other }, binding, binding, 'test', 1)).rejects.toThrow('invalid');
