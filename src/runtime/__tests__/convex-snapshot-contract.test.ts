@@ -1253,6 +1253,7 @@ describe("Convex materialized snapshot contract", () => {
       wasExisting: true,
     });
     expect(fixture.tables.threads.find((row) => row.id === "thread-b")).toEqual(before);
+    expect(fixture.tables.tombstones.some(row => row.pk === 'thread-b')).toBe(false);
   });
 
   it("deduplicates identical same-batch operation IDs before allocating a version", async () => {
@@ -1854,5 +1855,33 @@ describe('physical history continuity', () => {
     expect(await gc(ctx,args)).toMatchObject({purged:1, hasMore:true, nextCursor:1});
     expect(await gc(ctx,{...args,cursor:3})).toMatchObject({purged:0, hasMore:false});
     expect(tables.change_log.map(row=>row.server_version)).toEqual([2,3,4,5]);
+  });
+});
+
+describe('delete ordering and retention', () => {
+  it('retains the winning deletion date across replay, resurrection and stale deletes', async () => {
+    const {ctx, tables} = createFixture('editor');
+    const write = (clock: number, operation: 'put' | 'delete' = 'delete') =>
+      (syncFunctions.push as RegisteredFunction)._handler(ctx, { workspace_id: 'ws-1', ops: [{
+        op_id: uuidOp('delete-test-' + clock), table_name:'kv', pk:'key', clock,
+        hlc: clock + ':0:dev', device_id:'dev', operation,
+        payload: operation === 'put' ? {id:'key', name:'setting', deleted:false, created_at:1, updated_at:1, clock} : undefined
+      }] });
+    expect((await write(6)).results[0]).toMatchObject({applied:true, winner:{kind:'delete'}});
+    const tomb = tables.tombstones.find(row=>row.pk==='key')!;
+    Object.assign(tomb, {created_at:1, deleted_at:1, server_deleted_at:1});
+    const before = {...tomb};
+    expect((await write(6)).results[0]).toMatchObject({replayed:true});
+    expect((await write(4)).results[0]).toMatchObject({applied:false, winner:{kind:'delete'}});
+    expect((await write(9,'put')).results[0].applied).toBe(true);
+    expect((await write(7)).results[0]).toMatchObject({applied:false, winner:{kind:'put', revision:{clock:9}}});
+    expect(tomb).toEqual(before);
+    expect((await write(10)).results[0].applied).toBe(true);
+    expect(tomb.clock).toBe(10);
+    expect(tomb.server_deleted_at).toBeGreaterThan(1);
+    expect(tomb.created_at).toBe(tomb.server_deleted_at);
+    tables.kv[0]!.clock = 2;
+    expect((await write(8)).results[0]).toMatchObject({applied:false, winner:{kind:'delete', revision:{clock:10}}});
+    expect(tables.kv[0]!.clock).toBe(2);
   });
 });

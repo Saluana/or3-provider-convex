@@ -590,7 +590,8 @@ async function upsertTombstone(
         });
         await ctx.db.patch(existing._id, {
             deleted_at: deletedAt,
-            server_deleted_at: nowSec(),
+            server_deleted_at: deletedAt,
+            created_at: deletedAt,
             clock: op.clock,
             hlc: op.hlc,
             op_id: op.op_id,
@@ -604,12 +605,12 @@ async function upsertTombstone(
         table_name: op.table_name,
         pk: op.pk,
         deleted_at: deletedAt,
-        server_deleted_at: nowSec(),
+        server_deleted_at: deletedAt,
         clock: op.clock,
         hlc: op.hlc,
         op_id: op.op_id,
         server_version: serverVersion,
-        created_at: nowSec(),
+        created_at: deletedAt,
     });
 }
 
@@ -950,19 +951,19 @@ async function applyOpToTable(
     let applied = false;
 
     if (op.operation === 'delete') {
-        if (!existing) {
+        // A losing delete still has a receipt, but must never alter the row,
+        // the stored deletion revision, or the server retention interval.
+        const incoming = { clock: op.clock, hlc: op.hlc, opId: op.op_id };
+        if ((existing && !incomingWinsStoredRevision(incoming, existing)) ||
+            (existingTombstone && !incomingWinsStoredRevision(incoming, existingTombstone))) {
             return { wasExisting, applied };
         }
+        await upsertTombstone(ctx, workspaceId, op, serverVersion, nowSec(), preimageVersion);
+        // A delete before the first put has only a tombstone.
+        if (!existing) return { wasExisting, applied: true };
 
         const existingClock = existing.clock ?? 0;
         const existingHlc = typeof existing.hlc === 'string' ? existing.hlc : '';
-        const shouldApplyDelete = incomingWinsStoredRevision(
-            { clock: op.clock, hlc: op.hlc, opId: op.op_id },
-            existing
-        );
-        if (!shouldApplyDelete) {
-            return { wasExisting, applied };
-        }
 
         console.debug('[sync] apply delete', {
             table: op.table_name,
@@ -1514,19 +1515,6 @@ async function applyPush(ctx: MutationCtx, args: Infer<typeof pushArgumentValida
                     request_fingerprint: fingerprint,
                 });
 
-                if (op.operation === 'delete') {
-                    await upsertTombstone(
-                        ctx,
-                        args.workspace_id,
-                        op,
-                        serverVersion,
-                        nowSec(),
-                        batchPreimageVersion
-                    );
-                }
-
-                const finalWinner = op.operation === 'delete'
-                    ? await currentWinner(ctx, args.workspace_id, op.table_name, op.pk) : winner;
                 const success: Result = {
                     opId: op.op_id,
                     serverVersion,
@@ -1536,7 +1524,7 @@ async function applyPush(ctx: MutationCtx, args: Infer<typeof pushArgumentValida
                     payload: opPayload,
                     wasExisting: applyResult.wasExisting,
                     applied: applyResult.applied,
-                    ...(finalWinner ? { winner: finalWinner } : {}),
+                    ...(winner ? { winner } : {}),
                 };
                 for (const resultIndex of indices) results[resultIndex] = success;
                 // Unexpected failures deliberately escape: Convex rolls back the
