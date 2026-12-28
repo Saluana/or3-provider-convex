@@ -334,18 +334,19 @@ try {
   const base={workspace_id:f.workspace,table_name:'kv',op:'put',clock:5,hlc:'5:0:dev',device_id:'device',op_id:crypto.randomUUID(),created_at:1};
   const variants=[{payload:'{broken'}, {payload:{id:'bad',name:7}}, {table_name:'unknown',payload:{}}, {hlc:'x'.repeat(513),payload:{}}, {payload:{id:'bad',name:'oversize',value:'x'.repeat(300*1024)}}, {op:'delete',clock:-1}];
   for(let index=0;index<variants.length;index++)await client.mutation(anyApi.syncProbe.insert,{table:'change_log',value:{...base,server_version:index+6,pk:'bad-'+index,...variants[index]}});
-  const counter=(await read(f)).server_version_counter[0];await client.mutation(anyApi.syncProbe.patch,{id:counter._id,value:{value:20}});
+  const counter=(await read(f)).server_version_counter[0];await client.mutation(anyApi.syncProbe.patch,{id:counter._id,value:{value:11}});
   let cursor=5,refs=[];
   for(let index=0;index<variants.length;index++){
    const page=await invoke(f,'pull',{cursor,limit:1});PullResponseSchema.parse(page);assert.equal(page.changes.length,0);assert.equal(page.unavailable.length,1);assert(page.nextCursor>cursor);cursor=page.nextCursor;refs.push(page.unavailable[0].evidenceRef);
   }
   for(const [index,owner]of [[0,undefined],[1,f.other]])await client.mutation(anyApi.syncProbe.insert,{table:'change_log',value:{...base,server_version:12+index,pk:'private-'+index,table_name:'notifications',payload:{...(owner?{user_id:owner}:{}),actions:{bad:true}}}});
+  await client.mutation(anyApi.syncProbe.patch,{id:counter._id,value:{value:13}});
   const privatePage=await invoke(f,'pull',{cursor:11,limit:10});assert.equal(privatePage.changes.length,0);assert.equal(privatePage.unavailable.length,0);assert.equal(privatePage.nextCursor,13);
   const inspect=await invoke(f,'inspectUnavailable',{});assert.equal(inspect.items.length,8);
   const original=await invoke(f,'exportUnavailable',{evidence_ref:refs[0],chunk:0});
   // Source GC and session expiry must not delete independent evidence.
   for(let version=6;version<=13;version++)await client.mutation(anyApi.syncProbe.age,{workspace:f.workspace,version,old:1});
-  await invoke(f,'updateDeviceCursor',{device_id:'gc',last_seen_version:20});
+  await invoke(f,'updateDeviceCursor',{device_id:'gc',last_seen_version:13});
   await invoke(f,'runWorkspaceGc',{retention_seconds:3600,batch_size:100});
   assert.deepEqual(await invoke(f,'exportUnavailable',{evidence_ref:refs[0],chunk:0}),original);
   for(const [name,input]of [['pull',{cursor:0,limit:1}],['snapshot',{page_size:1}],['push',{ops:[]}],['updateDeviceCursor',{device_id:'old',last_seen_version:0}],['watchChanges',{}]])await assert.rejects(invoke(f,name,{...input,history_incarnation_capability:'old'}),error=>error.data?.code==='OR3_SYNC_UPDATE_REQUIRED'&&error.data?.statusCode===426);
@@ -524,6 +525,20 @@ try {
   assert.equal((await invoke(f,'push',{ops:[deletion]})).results[0].success,true);
   assert.equal((await invoke(f,'push',{ops:[deletion]})).results[0].replayed,true);
   assert.deepEqual((await read(f)).change_log[1].payload,deletion.payload);
+ });
+ await check('missing middle and tail versions require a snapshot before the cursor advances', async () => {
+  for(const missing of [7,8]){
+   const f=await client.mutation(anyApi.syncProbe.seed,{});
+   const counter=(await read(f)).server_version_counter[0];
+   for(const version of [6,7,8].filter(n=>n!==missing)){
+    const write=op({clock:version,hlc:version+':0:dev',payload:{...op().payload,clock:version}});
+    await client.mutation(anyApi.syncProbe.insert,{table:'change_log',value:{workspace_id:f.workspace,server_version:version,
+     table_name:'kv',pk:'a',op:'put',payload:write.payload,clock:version,hlc:write.hlc,device_id:write.device_id,op_id:write.op_id,created_at:1}});
+   }
+   await client.mutation(anyApi.syncProbe.patch,{id:counter._id,value:{value:8}});
+   const page=await invoke(f,'pull',{cursor:6,limit:10});
+   assert.equal(page.requiresSnapshot,true);assert.equal(page.nextCursor,6);assert.deepEqual(page.changes,[]);
+  }
  });
  await check('retention stops before a recent change even when a later timestamp is older', async () => {
   const f=await client.mutation(anyApi.syncProbe.seed,{});
