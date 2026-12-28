@@ -39,7 +39,10 @@ if (!signupOnly && !drainOnly && old.files['or3Backend.ts']) {
     initializeTemplates(root);
 }
 // A real extra function/table-independent persistent record, preserved by deploy.
+// The published baseline predates explicit Node types. Load its installed
+// definitions in the probe so TypeScript 6 can check the unchanged scaffold.
 await writeFile(join(root, 'convex', 'upgradeProbe.ts'), `
+/// <reference types="node" />
 import { internalMutation, internalQuery } from './_generated/server';
 import { v } from 'convex/values';
 ${signupOnly ? `import { acceptSignupInviteAndProvisionUser as signup } from './workspaces';
