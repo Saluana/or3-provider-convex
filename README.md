@@ -1,5 +1,9 @@
 # or3-provider-convex
 
+## 0.0.34 release notes
+
+Update the provider and its bundled backend together. This version adds agent inbox and delegation support and uses indexed checks when resuming delegated work.
+
 ## Current source compatibility
 
 The backend bundles the host write validator recorded in `templates/convex/syncContract/source.json`. The matching validator handles older background records and reserves the last safe integer for the empty-log boundary. An exhausted clock or batch cannot allocate a partial receipt range. Update the provider and backend together. Verify the selected host checkout with `node scripts/build-template-pack.mjs --check-host ../or3-chat`.
