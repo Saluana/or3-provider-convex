@@ -23,6 +23,8 @@ export type BackgroundJobProvider<T = any, U = any, V = any, W = any, X = any> =
 export const BackgroundJobProvider: any = undefined;
 export type BeginConnectEnvironmentRevocationInput<T = any, U = any, V = any, W = any, X = any> = any;
 export const BeginConnectEnvironmentRevocationInput: any = undefined;
+export type buildDelegationResume<T = any, U = any, V = any, W = any, X = any> = any;
+export const buildDelegationResume: any = undefined;
 export type CanonicalChatQuery<T = any, U = any, V = any, W = any, X = any> = any;
 export const CanonicalChatQuery: any = undefined;
 export type CanonicalChatReadResult<T = any, U = any, V = any, W = any, X = any> = any;
@@ -67,6 +69,14 @@ export type createGatewayStorageProvider<T = any, U = any, V = any, W = any, X =
 export const createGatewayStorageProvider: any = undefined;
 export type CreateJobParams<T = any, U = any, V = any, W = any, X = any> = any;
 export const CreateJobParams: any = undefined;
+export type DelegationActivitySchema<T = any, U = any, V = any, W = any, X = any> = any;
+export const DelegationActivitySchema: any = undefined;
+export type delegationAdmissionFingerprint<T = any, U = any, V = any, W = any, X = any> = any;
+export const delegationAdmissionFingerprint: any = undefined;
+export type delegationChildIdentities<T = any, U = any, V = any, W = any, X = any> = any;
+export const delegationChildIdentities: any = undefined;
+export type DelegationWaitSchema<T = any, U = any, V = any, W = any, X = any> = any;
+export const DelegationWaitSchema: any = undefined;
 export type DeleteObjectRequest<T = any, U = any, V = any, W = any, X = any> = any;
 export const DeleteObjectRequest: any = undefined;
 export type DeploymentAdminChecker<T = any, U = any, V = any, W = any, X = any> = any;
@@ -77,10 +87,16 @@ export type FinalizeChatGenerationResult<T = any, U = any, V = any, W = any, X =
 export const FinalizeChatGenerationResult: any = undefined;
 export type GenerationHistoryPhase<T = any, U = any, V = any, W = any, X = any> = any;
 export const GenerationHistoryPhase: any = undefined;
+export type getChatJobExecution<T = any, U = any, V = any, W = any, X = any> = any;
+export const getChatJobExecution: any = undefined;
 export type getJobConfig<T = any, U = any, V = any, W = any, X = any> = any;
 export const getJobConfig: any = undefined;
+export type Grant<T = any, U = any, V = any, W = any, X = any> = any;
+export const Grant: any = undefined;
 export type HistoryIncarnationSchema<T = any, U = any, V = any, W = any, X = any> = any;
 export const HistoryIncarnationSchema: any = undefined;
+export type InboxStore<T = any, U = any, V = any, W = any, X = any> = any;
+export const InboxStore: any = undefined;
 export type InviteProvisionResult<T = any, U = any, V = any, W = any, X = any> = any;
 export const InviteProvisionResult: any = undefined;
 export type InviteValidationResult<T = any, U = any, V = any, W = any, X = any> = any;
@@ -93,6 +109,8 @@ export type listStorageProviderIds<T = any, U = any, V = any, W = any, X = any> 
 export const listStorageProviderIds: any = undefined;
 export type matchesToolResultStorage<T = any, U = any, V = any, W = any, X = any> = any;
 export const matchesToolResultStorage: any = undefined;
+export type normalizeError<T = any, U = any, V = any, W = any, X = any> = any;
+export const normalizeError: any = undefined;
 export type ObjectStorageProvider<T = any, U = any, V = any, W = any, X = any> = any;
 export const ObjectStorageProvider: any = undefined;
 export type parseChatGenerationAdmissionEnvelope<T = any, U = any, V = any, W = any, X = any> = any;
@@ -161,6 +179,7 @@ export type registerConnectStore<T = any, U = any, V = any, W = any, X = any> = 
 export const registerConnectStore: any = undefined;
 export type registerDeploymentAdminChecker<T = any, U = any, V = any, W = any, X = any> = any;
 export const registerDeploymentAdminChecker: any = undefined;
+export declare const registerInboxStore: (item: unknown) => void;
 export type registerNotificationEmitter<T = any, U = any, V = any, W = any, X = any> = any;
 export const registerNotificationEmitter: any = undefined;
 export type registerPluginConnectionStore<T = any, U = any, V = any, W = any, X = any> = any;
@@ -227,6 +246,8 @@ export type SyncSubscribeOptions<T = any, U = any, V = any, W = any, X = any> = 
 export const SyncSubscribeOptions: any = undefined;
 export type TerminalGenerationSnapshot<T = any, U = any, V = any, W = any, X = any> = any;
 export const TerminalGenerationSnapshot: any = undefined;
+export type toolCallFingerprint<T = any, U = any, V = any, W = any, X = any> = any;
+export const toolCallFingerprint: any = undefined;
 export type ToolResultArtifactRow = { id: string; name: string; value: string; deleted: false; clock: number; created_at: number; updated_at: number };
 export const ToolResultArtifactRow: any = undefined;
 export type useAuthTokenBroker<T = any, U = any, V = any, W = any, X = any> = any;
@@ -251,15 +272,3 @@ export type WorkspaceSettingsStore<T = any, U = any, V = any, W = any, X = any> 
 export const WorkspaceSettingsStore: any = undefined;
 export type WorkspaceSummary<T = any, U = any, V = any, W = any, X = any> = any;
 export const WorkspaceSummary: any = undefined;
-
-export type Grant = any;
-export type InboxStore = any;
-export const registerInboxStore: any = undefined;
-export const DelegationWaitSchema: any = undefined;
-export const DelegationActivitySchema: any = undefined;
-export const delegationAdmissionFingerprint: any = undefined;
-export const delegationChildIdentities: any = undefined;
-export const toolCallFingerprint: any = undefined;
-export const normalizeError: any = undefined;
-export const buildDelegationResume: any = undefined;
-export const getChatJobExecution: any = undefined;
