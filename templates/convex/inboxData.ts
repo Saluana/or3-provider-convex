@@ -87,11 +87,11 @@ export async function readValue(ctx: QueryCtx, id: string, kind: Kind, request: 
 export async function clearValue(ctx: MutationCtx, id: string, kind: Kind, request: string) {
     for (const row of await chunks(ctx, id, kind, request)) await ctx.db.delete(row._id);
 }
-const limits = { question: 1280 * 1024, grants: 512 * 1024, calls: 4 * 1024 * 1024 };
+const limits = { question: 1280 * 1024, answer: 3 * 1024 * 1024, grants: 512 * 1024, calls: 4 * 1024 * 1024 };
 export async function writeValue(ctx: MutationCtx, agent: string, kind: Kind, request: string, value: string) {
     const size = bytes(value);
     if (size > limits[kind]) fail('too_long');
-    if (kind !== 'question') await clearValue(ctx, agent, kind, request);
+    if (kind !== 'question' && kind !== 'answer') await clearValue(ctx, agent, kind, request);
     // <= 576 KiB UTF-8 per row, including text made entirely of BMP characters.
     let offset = 0, part = 0;
     do {
@@ -103,13 +103,20 @@ export async function writeValue(ctx: MutationCtx, agent: string, kind: Kind, re
     return size;
 }
 
+export async function readAnswer(ctx: QueryCtx, row: Turn) {
+    if (!row.answer_size) return row.answer;
+    const answer = await readValue(ctx, row.agent, 'answer', row.request) ?? fail('missing');
+    if (bytes(answer) !== row.answer_size) fail('missing');
+    return answer;
+}
 export async function present(ctx: QueryCtx, row: Turn) {
     const text = await readValue(ctx, row.agent, 'question', row.request) ?? fail('missing');
+    const answer = await readAnswer(ctx, row);
     if (bytes(text) !== row.size) fail('missing');
     return {
         requestId: row.request, clientId: row.client, text, order: row.position, createdAt: row.created,
         alert: row.alert, state: row.state, ...(row.read_at === undefined ? {} : { readAt: row.read_at }),
-        ...(row.answer === undefined ? {} : { reply: { text: row.answer, at: row.answered!, late: row.stopped !== undefined } }),
+        ...(answer === undefined ? {} : { reply: { text: answer, at: row.answered!, late: row.stopped !== undefined } }),
     };
 }
 export async function insert(ctx: MutationCtx, g: Grant, client: string, text: string) {

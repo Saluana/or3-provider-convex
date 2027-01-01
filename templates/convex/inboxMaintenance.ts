@@ -6,11 +6,12 @@ import { advanceGeneration, authority, clearValue, eraseGrant, fence, getGrant, 
 
 async function removeTurn(ctx: MutationCtx, row: Turn, remove: boolean) {
     await clearValue(ctx, row.agent, 'question', row.request);
+    if (row.answer_size) await clearValue(ctx, row.agent, 'answer', row.request);
     if (row.has_calls) await clearValue(ctx, row.agent, 'calls', row.request);
     if (remove) return ctx.db.delete(row._id);
     // Keep only a tombstone to reject replay under the erased client ID.
     await ctx.db.patch(row._id, { size: 0, state: 'stopped', alert: 'none', due: undefined, read_at: undefined,
-        has_calls: undefined, answer: undefined, answered: undefined, receipt: undefined, stopped: undefined });
+        has_calls: undefined, answer: undefined, answer_size: undefined, answered: undefined, receipt: undefined, stopped: undefined });
 }
 export const purgeHistory = internalMutation({ args: { id: v.string(), through: v.number(), remove: v.boolean(), after: v.number() },
     handler: async (ctx, a) => {

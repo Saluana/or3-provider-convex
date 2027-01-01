@@ -25,16 +25,16 @@ export const inboxTables = {
         agent: v.string(), request: v.string(), client: v.string(), created: v.number(), position: v.number(),
         changed: v.number(), size: v.number(), read_at: v.optional(v.number()), stopped: v.optional(v.number()),
         state: v.union(v.literal('queued'), v.literal('fetched'), v.literal('stopped'), v.literal('replied')),
-        answer: v.optional(v.string()), answered: v.optional(v.number()), receipt: v.optional(v.string()),
+        answer: v.optional(v.string()), answer_size: v.optional(v.number()), answered: v.optional(v.number()), receipt: v.optional(v.string()),
         alert: v.union(v.literal('none'), v.literal('waiting'), v.literal('accepted'), v.literal('failed'), v.literal('uncertain')),
         due: v.optional(v.number()), attempt: v.number(), has_calls: v.optional(v.boolean()),
     }).index('by_request', ['agent','request']).index('by_client', ['agent','client'])
         .index('by_history', ['agent','position']).index('by_changes', ['agent','changed'])
         .index('by_due', ['alert','due']).index('by_retention', ['state','created']),
-    // Questions can exceed one document with quoted text attachments. All tool
+    // Questions and answers with files can exceed one document. All tool
     // calls for one request also form a single, potentially multi-document value.
     mcp_payloads: defineTable({
-        agent: v.string(), kind: v.union(v.literal('question'), v.literal('grants'), v.literal('calls')),
+        agent: v.string(), kind: v.union(v.literal('question'), v.literal('answer'), v.literal('grants'), v.literal('calls')),
         request: v.string(), part: v.number(), text: v.string(),
     }).index('by_value', ['agent','kind','request','part']),
     mcp_issuer: defineTable({

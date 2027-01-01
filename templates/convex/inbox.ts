@@ -3,7 +3,7 @@
 import { v } from 'convex/values';
 import { internalQuery, internalMutation, type QueryCtx } from './_generated/server';
 import { advanceGeneration, authority, blocked, boundGrant, byRequest, bytes, clearValue, eraseGrant, fail, fence,
-    getGrant, insert, live, lookup, pendingTurn, present, readValue, requireGrant, revokeGrant,
+    getGrant, insert, live, lookup, pendingTurn, present, readAnswer, readValue, requireGrant, revokeGrant,
     stopTurn, view, visibleGrant, writeValue, type Grant, type Turn } from './inboxData';
 import { issuerRow } from './inboxIssuer';
 
@@ -180,16 +180,19 @@ export const read = internalMutation({
 export const replyOnce = internalMutation({ args: { id, request, text }, handler: async (ctx, a) => {
     const g = await live(ctx, a.id);
     const row = await byRequest(ctx, g, a.request);
-    if (row.answer !== undefined) return row.answer === a.text ? { receipt: row.receipt!, fresh: false } : fail('conflict');
+    if (row.answer !== undefined) return await readAnswer(ctx, row) === a.text ? { receipt: row.receipt!, fresh: false } : fail('conflict');
     if (row.state !== 'fetched' && row.state !== 'stopped') fail('denied');
-    if (bytes(a.text) > 16 * 1024) fail('too_long');
+    // Keep small answers inline. Only attachment envelopes may exceed the text limit.
+    const large = bytes(a.text) > 16 * 1024;
+    if (large && !a.text.startsWith('\u001eOR3-reply-files-v1:')) fail('too_long');
     if (g.status === 'testing') {
         if (g.challenge !== a.text || await readValue(ctx, g.id, 'question', a.request) !== a.text) fail('denied');
         await ctx.db.patch(g._id, { status: 'active', challenge: null });
     }
     const receipt = crypto.randomUUID();
     if (row.has_calls) await clearValue(ctx, g.id, 'calls', a.request);
-    await ctx.db.patch(row._id, { state: 'replied', answer: a.text, answered: Date.now(), receipt,
+    const answer_size = large ? await writeValue(ctx, g.id, 'answer', a.request, a.text) : undefined;
+    await ctx.db.patch(row._id, { state: 'replied', answer: large ? '' : a.text, answer_size, answered: Date.now(), receipt,
         changed: g.sequence + 1, has_calls: undefined });
     await ctx.db.patch(g._id, { sequence: g.sequence + 1, ...(g.pending === a.request ? { pending: undefined } : {}) });
     return { receipt, fresh: row.stopped === undefined };
@@ -225,8 +228,10 @@ export const page = internalQuery({ args: { id, after: v.optional(v.string()), b
     const rows: Turn[] = [];
     let size = 0;
     for (const row of batch) {
-        if (rows.length === 25 || size + row.size > 2 * 1024 * 1024) break;
-        size += row.size;
+        // A single turn may exceed the normal page budget. Always advance its cursor.
+        const weight = row.size + (row.answer_size ?? 0);
+        if (rows.length === 25 || (rows.length && size + weight > 2 * 1024 * 1024)) break;
+        size += weight;
         rows.push(row);
     }
     const more = rows.length < batch.length;

@@ -326,6 +326,12 @@ The server commits pickup, one-time ticket consumption and reply receipts in
 mutations. Concurrent tool decisions compare the grant revision and retry
 only the decision callback. A transport failure leaves the outcome uncertain.
 
+Agent replies can include up to four files totaling 2 MiB on compatible hosts.
+The matching inbox templates store answers over 16 KiB in ordered `answer`
+payloads with `mcp_turns.answer_size`. The reply receipt commits with the files.
+Deploy the matching templates before enabling larger replies. Older templates
+reject them. Existing text replies need no migration.
+
 A policy change, membership removal, workspace deletion or history replacement
 invalidates existing connections. Follow the history replacement procedure for
 every restore. Owners can read retained conversations after disconnecting.

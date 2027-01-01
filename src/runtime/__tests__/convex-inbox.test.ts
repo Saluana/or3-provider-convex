@@ -100,6 +100,20 @@ it.runIf(!!fixture)('qualifies cloud agents against an isolated deployment', asy
     expect(replies[0].receipt).toBe(replies[1].receipt);
     const more = await store.page(dot, initial.cursor);
     expect(more.turns.map(row => row.reply?.text)).toEqual(['yes']);
+    const withFiles = await store.send(dot, 'files', 'send a video');
+    await store.read(dot);
+    const payload = '\u001eOR3-reply-files-v1:' + JSON.stringify({ text: '', files: [
+        { name: 'video.mp4', mimeType: 'video/mp4', dataBase64: 'YQAA'.repeat(690000) },
+    ] });
+    await expect(store.reply(dot, withFiles.requestId, huge)).rejects.toThrow('too_long');
+    const receipt = await store.reply(dot, withFiles.requestId, payload);
+    expect(await store.reply(dot, withFiles.requestId, payload)).toBe(receipt);
+    await expect(store.reply(dot, withFiles.requestId, 'different')).rejects.toThrow('conflict');
+    expect((await store.status(dot, 'files'))?.reply?.text === payload).toBe(true);
+    const filePage = await store.page(dot, more.cursor);
+    expect(filePage.turns[0]?.reply?.text === payload).toBe(true);
+    expect((await store.page(dot, filePage.cursor)).turns).toEqual([]);
+    expect((await store.page(dot)).older).toBeTruthy();
     const stopped = await store.send(dot,'b','stop');
     await store.stop(dot, stopped.requestId);
     await store.send(dot,'c','next');
